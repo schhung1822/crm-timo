@@ -1,0 +1,270 @@
+import { fold, kg as kgText, sumKg } from "./format";
+import { balanceOf, lineKg, lineTotal, returnedKeys, returnedKg } from "./queries";
+import type { Customer, Data, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
+
+/**
+ * Các nghiệp vụ ghi dữ liệu. Mỗi hàm sửa trực tiếp bản nháp `d` và ném lỗi
+ * kèm câu báo cho người dùng nếu không hợp lệ; `mutate` sẽ bỏ bản nháp khi có lỗi.
+ */
+
+export const nextId = (d: Data) => ++d.seq.id;
+export const docNo = (prefix: string, n: number) => `${prefix}${String(n).padStart(4, "0")}`;
+
+export function need(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+
+export type ImportInput = {
+  product: { id: number } | { code: string; fabric: string; width: string };
+  date: string;
+  note: string;
+  lines: { color: string; hex: string; lot: string; kgs: number[] }[];
+};
+
+export function importRolls(d: Data, input: ImportInput) {
+  need(input.date, "Chưa chọn ngày nhập.");
+  const lines = input.lines.filter((l) => l.color.trim() || l.kgs.length);
+  need(lines.length, "Chưa có màu nào để nhập.");
+  for (const l of lines) {
+    need(l.color.trim(), "Có dòng đã nhập số ký nhưng chưa có tên màu.");
+    need(l.kgs.length, `Màu ${l.color.trim()} chưa có số ký.`);
+  }
+
+  let product;
+  if ("id" in input.product) {
+    const { id } = input.product;
+    product = d.products.find((p) => p.id === id);
+    need(product, "Chưa chọn mã hàng.");
+  } else {
+    const code = input.product.code.trim().toUpperCase();
+    const fabric = input.product.fabric.trim();
+    need(code, "Chưa nhập mã hàng.");
+    need(fabric, "Chưa nhập tên vải.");
+    need(
+      !d.products.some((p) => p.code === code),
+      `Mã ${code} đã có. Hãy chuyển sang "Mã có sẵn" để nhập thêm.`,
+    );
+    product = {
+      id: nextId(d),
+      code,
+      fabric,
+      width: input.product.width.trim(),
+      colors: [] as Data["products"][number]["colors"],
+    };
+    d.products.push(product);
+  }
+
+  const all: number[] = [];
+  for (const l of lines) {
+    const name = l.color.trim();
+    let color = product.colors.find((c) => fold(c.name) === fold(name));
+    if (!color) {
+      color = { name, hex: l.hex };
+      product.colors.push(color);
+    }
+    for (const kg of l.kgs) {
+      all.push(kg);
+      d.rolls.push({
+        id: nextId(d),
+        productId: product.id,
+        color: color.name,
+        kg,
+        lot: l.lot.trim(),
+        date: input.date,
+        slipId: null,
+      });
+    }
+  }
+
+  const doc = {
+    id: nextId(d),
+    no: docNo("PN", ++d.seq.import),
+    productId: product.id,
+    date: input.date,
+    rolls: all.length,
+    kg: sumKg(all),
+    note: input.note.trim(),
+  };
+  d.imports.push(doc);
+  return doc;
+}
+
+export function updateRoll(d: Data, id: number, patch: Pick<Roll, "kg" | "lot">) {
+  const roll = d.rolls.find((r) => r.id === id);
+  need(roll && roll.slipId === null, "Cây này không còn trong kho.");
+  need(patch.kg > 0, "Số ký chưa hợp lệ.");
+  roll.kg = patch.kg;
+  roll.lot = patch.lot.trim();
+}
+
+export function deleteRoll(d: Data, id: number) {
+  const roll = d.rolls.find((r) => r.id === id);
+  need(roll && roll.slipId === null, "Cây này không còn trong kho.");
+  d.rolls = d.rolls.filter((r) => r.id !== id);
+}
+
+export type SlipInput = { customerId: number | null; date: string; lines: SlipLine[] };
+
+/** Kiểm tra và dựng phiếu xuất nhưng chưa ghi, dùng cho cả xem trước lẫn lưu. */
+export function buildSlip(d: Data, input: SlipInput): Slip {
+  need(
+    input.customerId !== null && d.customers.some((c) => c.id === input.customerId),
+    "Chưa chọn khách hàng.",
+  );
+  need(input.date, "Chưa chọn ngày xuất.");
+  need(input.lines.length, "Phiếu chưa có mặt hàng nào.");
+  const used = new Set<number>();
+  for (const l of input.lines) {
+    const name = [l.label.trim(), l.color.trim()].filter(Boolean).join(" – ");
+    need(l.label.trim(), "Có dòng giao thẳng chưa nhập tên hàng.");
+    need(l.rolls.length, `${name}: chưa có cây nào.`);
+    need(l.price > 0, `${name}: chưa nhập đơn giá.`);
+    for (const { rollId } of l.rolls) {
+      if (rollId === null) continue;
+      const roll = d.rolls.find((r) => r.id === rollId);
+      need(
+        roll && roll.slipId === null && !used.has(rollId),
+        `${name}: có cây không còn trong kho, hãy chọn lại.`,
+      );
+      used.add(rollId);
+    }
+  }
+  return {
+    id: 0,
+    no: "Bản nháp",
+    customerId: input.customerId,
+    date: input.date,
+    lines: input.lines,
+    total: input.lines.reduce((sum, l) => sum + lineTotal(l), 0),
+  };
+}
+
+export function createSlip(d: Data, input: SlipInput) {
+  const slip = buildSlip(d, input);
+  slip.id = nextId(d);
+  slip.no = docNo("PX", ++d.seq.slip);
+  for (const line of slip.lines)
+    for (const { rollId } of line.rolls) {
+      const roll = d.rolls.find((r) => r.id === rollId);
+      if (roll) roll.slipId = slip.id;
+    }
+  d.slips.push(slip);
+  return slip;
+}
+
+export function createReceipt(d: Data, input: Omit<Receipt, "id" | "no">) {
+  need(input.amount > 0, "Chưa nhập số tiền thu.");
+  need(input.date, "Chưa chọn ngày thu.");
+  const receipt = {
+    ...input,
+    note: input.note.trim(),
+    id: nextId(d),
+    no: docNo("PT", ++d.seq.receipt),
+  };
+  d.receipts.push(receipt);
+  return receipt;
+}
+
+export type ReturnInput = {
+  customerId: number;
+  date: string;
+  note: string;
+} & (
+  | { slipId: number; keys: string[]; restock: boolean }
+  | { slipId: number; line: number; kg: number }
+  | { slipId: null; amount: number }
+);
+
+export function createReturn(d: Data, input: ReturnInput) {
+  need(input.date, "Chưa chọn ngày trả.");
+  const items: ReturnItem[] = [];
+  let amount = 0;
+  let restocked = false;
+
+  if (input.slipId === null) {
+    amount = input.amount;
+    need(amount > 0, "Chưa nhập số tiền giảm trừ.");
+    need(input.note.trim(), "Hãy ghi lý do giảm trừ.");
+  } else {
+    const slip = d.slips.find((s) => s.id === input.slipId);
+    need(slip, "Chưa chọn phiếu xuất.");
+    const { keys, restock } = "keys" in input ? input : { keys: [], restock: false };
+    if ("line" in input) {
+      const l = slip.lines[input.line];
+      need(l, "Chưa chọn mặt hàng trả.");
+      need(input.kg > 0, "Chưa nhập số ký trả.");
+      items.push({
+        line: input.line,
+        roll: null,
+        label: l.label,
+        color: l.color,
+        kg: input.kg,
+        price: l.price,
+      });
+    } else need(keys.length, "Chưa chọn cây nào trả lại.");
+    const done = returnedKeys(d, slip.id);
+    for (const key of keys) {
+      need(!done.has(key), "Có cây đã được trả trước đó.");
+      const [line, roll] = key.split("-").map(Number);
+      const l = slip.lines[line];
+      const { rollId, kg } = l.rolls[roll];
+      items.push({ line, roll, label: l.label, color: l.color, kg, price: l.price });
+      const stocked = d.rolls.find((r) => r.id === rollId);
+      if (restock && stocked) {
+        stocked.slipId = null;
+        restocked = true;
+      }
+    }
+    // Làm tròn theo từng mặt hàng, giống cách tính trên phiếu xuất.
+    slip.lines.forEach((l, i) => {
+      const kg = sumKg(items.filter((x) => x.line === i).map((x) => x.kg));
+      const left = sumKg([lineKg(l), -returnedKg(d, slip.id, i)]);
+      need(kg <= left, `${l.label}: chỉ còn ${kgText(left)} chưa trả.`);
+      amount += Math.round(kg * l.price);
+    });
+  }
+
+  const ret = {
+    id: nextId(d),
+    no: docNo("TH", ++d.seq.ret),
+    customerId: input.customerId,
+    date: input.date,
+    slipId: input.slipId,
+    items,
+    amount,
+    restocked,
+    note: input.note.trim(),
+  };
+  d.returns.push(ret);
+  return ret;
+}
+
+export function saveCustomer(d: Data, id: number | null, input: Omit<Customer, "id">) {
+  const name = input.name.trim();
+  need(name, "Chưa nhập tên khách hàng.");
+  need(
+    !d.customers.some((c) => c.id !== id && fold(c.name) === fold(name)),
+    `Đã có khách tên "${name}".`,
+  );
+  const clean = {
+    name,
+    phone: input.phone.trim(),
+    address: input.address.trim(),
+    note: input.note.trim(),
+    opening: input.opening,
+  };
+  const existing = d.customers.find((c) => c.id === id);
+  if (existing) return Object.assign(existing, clean);
+  const customer = { id: nextId(d), ...clean };
+  d.customers.push(customer);
+  return customer;
+}
+
+export function deleteCustomer(d: Data, id: number) {
+  const customer = d.customers.find((c) => c.id === id);
+  need(customer, "Không tìm thấy khách.");
+  const used = [...d.slips, ...d.receipts, ...d.returns].some((x) => x.customerId === id);
+  need(!used, "Khách đã có giao dịch nên không xoá được.");
+  need(balanceOf(d, customer) === 0, "Khách còn nợ đầu kỳ nên không xoá được.");
+  d.customers = d.customers.filter((c) => c.id !== id);
+}
