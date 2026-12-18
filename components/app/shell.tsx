@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -20,6 +21,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMaybeData } from "@/lib/store";
+import logo from "@/public/img/logo/timo-nen-vang.png";
 import { Toaster } from "./toaster";
 
 type NavItem = { href: string; label: string; short?: string; icon: LucideIcon };
@@ -38,24 +40,13 @@ const OFFICE: NavItem[] = [
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },
 ];
 
-/** Chữ T ghép từ một súc vải và một nhãn vải. */
-function Mark({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden>
-      <rect width="32" height="32" rx="7" className="fill-gold" />
-      <path d="M7 8h18v5.500H7Z" className="fill-navy" />
-      <path d="M13 15h6v10.500l-3-2.700-3 2.700Z" className="fill-primary" />
-    </svg>
-  );
-}
-
 function Brand() {
   return (
     <Link
       href="/"
       className="flex items-center gap-2.5 rounded-lg px-2 text-white outline-none focus-visible:ring-3 focus-visible:ring-white/60"
     >
-      <Mark className="size-8 shrink-0" />
+      <Image src={logo} alt="" width={32} height={32} className="size-8 shrink-0 rounded-lg" />
       <span className="text-xl font-bold whitespace-nowrap">CRM TIMO</span>
     </Link>
   );
