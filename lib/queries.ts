@@ -41,9 +41,20 @@ export function stockOf(d: Data, product: Product): ProductStock {
   };
 }
 
+/** Cây còn trong kho mà phiếu lấy được: hàng tự do, hoặc hàng đang giữ cho chính đơn đó. */
+export const canTake = (r: Roll, orderId: number | null = null) =>
+  r.slipId === null && (r.orderId === null || r.orderId === orderId);
+
+/** Số ký tính tiền của một cây sau khi trừ lõi. */
+export const netKg = (kg: number, core: number) => Math.max(0, sumKg([kg, -core]));
+
+/** Số ký cân cả lõi. */
 export const lineKg = (line: SlipLine) => sumKg(line.rolls.map((r) => r.kg));
-export const lineTotal = (line: SlipLine) => Math.round(lineKg(line) * line.price);
+/** Số ký tính tiền, đã trừ lõi từng cây. */
+export const lineNet = (line: SlipLine) => sumKg(line.rolls.map((r) => netKg(r.kg, line.core)));
+export const lineTotal = (line: SlipLine) => Math.round(lineNet(line) * line.price);
 export const slipKg = (slip: Slip) => sumKg(slip.lines.map(lineKg));
+export const slipNet = (slip: Slip) => sumKg(slip.lines.map(lineNet));
 export const slipRolls = (slip: Slip) => slip.lines.reduce((n, l) => n + l.rolls.length, 0);
 
 export type DocKind = "slip" | "receipt" | "return";
@@ -72,7 +83,7 @@ export const METHOD_LABEL: Record<Receipt["method"], string> = {
 const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(", ");
 
 const slipDetail = (s: Slip) =>
-  join(`${s.lines.length} mặt hàng`, `${slipRolls(s)} cây`, kgText(slipKg(s)));
+  join(`${s.lines.length} mặt hàng`, `${slipRolls(s)} cây`, kgText(slipNet(s)));
 
 function returnDetail(r: Return) {
   const weight = kgText(sumKg(r.items.map((i) => i.kg)));
@@ -127,6 +138,27 @@ export function summaryOf(d: Data, customer: Customer) {
     returned: total("return"),
     balance: entries.at(-1)?.balance ?? customer.opening,
   };
+}
+
+/**
+ * Ngày của khoản nợ cũ nhất chưa trả hết, coi tiền trả là trừ vào khoản cũ trước.
+ * null = không nợ, "" = còn nợ từ đầu kỳ.
+ */
+export function owedSince(d: Data, customer: Customer) {
+  const debts: { date: string; left: number }[] = [];
+  let credit = Math.max(0, -customer.opening);
+  if (customer.opening > 0) debts.push({ date: "", left: customer.opening });
+  for (const e of ledger(d, customer)) {
+    if (e.delta > 0) debts.push({ date: e.date, left: e.delta });
+    else credit -= e.delta;
+    while (credit > 0 && debts.length) {
+      const paid = Math.min(credit, debts[0].left);
+      debts[0].left -= paid;
+      credit -= paid;
+      if (debts[0].left === 0) debts.shift();
+    }
+  }
+  return debts[0]?.date ?? null;
 }
 
 /** Số ký của một dòng trong phiếu đã được trả, gồm cả nguyên cây lẫn ký lẻ. */

@@ -172,6 +172,25 @@ export function SettingsView() {
                   />
                 )}
               </Field>
+              <Field
+                label="Trừ lõi chọn sẵn mỗi cây (kg)"
+                hint="Mức trừ lõi điền sẵn cho mỗi dòng phiếu xuất, vẫn đổi được trên từng phiếu."
+              >
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={0.1}
+                    className="w-28"
+                    value={form.core}
+                    onChange={(e) =>
+                      setForm({ ...form, core: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                  />
+                )}
+              </Field>
               <Button type="submit" className="h-10 self-start">
                 Lưu cài đặt
               </Button>

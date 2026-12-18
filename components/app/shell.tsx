@@ -9,6 +9,7 @@ import {
   ChartColumnIcon,
   ClipboardListIcon,
   EllipsisIcon,
+  FactoryIcon,
   LayersIcon,
   PackagePlusIcon,
   SettingsIcon,
@@ -32,6 +33,7 @@ const DAILY: NavItem[] = [
 ];
 const OFFICE: NavItem[] = [
   { href: "/khach-hang", label: "Khách hàng", icon: UsersIcon },
+  { href: "/nha-cung-cap", label: "Nhà cung cấp", icon: FactoryIcon },
   { href: "/bao-cao", label: "Báo cáo", icon: ChartColumnIcon },
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },
 ];
@@ -111,11 +113,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="flex h-14 items-center justify-between gap-4 border-b-4 border-navy bg-primary px-2 md:hidden">
-          <Brand />
-          <p className="truncate pr-2 text-sm text-white/85">{data?.settings.shopName}</p>
-        </header>
-        <main className="w-full px-4 pt-5 pb-28 md:px-8 md:pt-8 md:pb-12">
+        <main className="w-full px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-28 md:px-8 md:pt-8 md:pb-12">
           {data ? children : <Loading />}
         </main>
       </div>
@@ -165,7 +163,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 function Loading() {
   return (
     <div role="status" aria-label="Đang mở sổ kho" className="flex flex-col gap-4">
-      <Skeleton className="h-8 w-40" />
       <Skeleton className="h-10 w-full max-w-md" />
       <Skeleton className="h-24 w-full" />
       <Skeleton className="h-24 w-full" />

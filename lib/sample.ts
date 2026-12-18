@@ -1,17 +1,27 @@
 import { createReceipt, createReturn, createSlip, importRolls, saveCustomer } from "./actions";
 import { date, num, toISODate } from "./format";
-import { createOrder, moveOrder, STAGES, UNIT_LABEL } from "./orders";
-import type { Data, OrderLine, SlipLine, Stage } from "./types";
+import {
+  createOrder,
+  createOrderSlip,
+  moveOrder,
+  receiveOrder,
+  slipDraftOf,
+  STAGES,
+  UNIT_LABEL,
+} from "./orders";
+import { createPayment, saveSupplier } from "./suppliers";
+import type { Data, Order, OrderLine, Payer, SlipLine, Stage } from "./types";
 
 export const emptyData = (): Data => ({
   version: 1,
   sample: false,
-  seq: { id: 3, slip: 0, receipt: 0, ret: 0, import: 0, order: 0 },
+  seq: { id: 3, slip: 0, receipt: 0, ret: 0, import: 0, order: 0, payment: 0 },
   settings: {
     shopName: "Kho vải của tôi",
     phone: "",
     address: "",
     lowRolls: 5,
+    core: 0.5,
     slipNote:
       "Quý khách kiểm tra màu, khổ và số ký trước khi cắt; không ráp chung vải khác mẻ nhuộm. Hàng chưa cắt, chưa giặt được đổi trả trong 10 ngày.",
   },
@@ -23,6 +33,8 @@ export const emptyData = (): Data => ({
   returns: [],
   imports: [],
   orders: [],
+  suppliers: [],
+  payments: [],
   labels: [
     { id: 1, name: "Đã báo đơn", hex: "#1d5bbf" },
     { id: 2, name: "Cắt mẫu", hex: "#7c3fa6" },
@@ -57,144 +69,227 @@ export function addSampleOrders(d: Data) {
     unit: OrderLine["unit"],
     price: number,
     per: OrderLine["per"],
-    actual = 0,
-  ): OrderLine => ({ product, color, qty, unit, price, per, actual });
-  const order = (
-    customer: string,
-    days: number,
-    stage: Stage,
-    lines: OrderLine[],
-    deposit: number,
-    labels: number[] = [],
-    note = "",
-    photo = true,
-  ) => {
-    const day = ago(days);
+    cost = 0,
+  ): OrderLine => ({ product, color, qty, unit, price, per, cost, actual: 0 });
+  const supplier = (name: string, phone: string, note: string) =>
+    saveSupplier(d, null, { name, phone, note }).name;
+  const knit = supplier("Dệt kim Kha Kiều", "+86 000 0000 001", "Thiệu Hưng, thun và cotton");
+  const net = supplier("Vải lưới Trung Đại", "+86 000 0000 002", "Quảng Châu, lưới và hàng dệt thoi");
+  const fleece = supplier("Nỉ Hoa Nam", "+86 000 0000 003", "Phật Sơn, nỉ các loại");
+
+  const made: Order[] = [];
+  const order = (s: {
+    customer: string;
+    days: number;
+    stage: Stage;
+    lines: OrderLine[];
+    deposit?: number;
+    labels?: number[];
+    note?: string;
+    photo?: boolean;
+    supplier?: string;
+    payer?: Payer;
+  }) => {
+    const day = ago(s.days);
+    const deposit = s.deposit ?? 0;
     const o = createOrder(d, {
-      customer,
+      customer: s.customer,
       date: day,
       stage: "new",
-      lines,
+      lines: s.lines,
       deposit,
-      note,
-      labels,
-      photos: photo ? [slipPicture(customer, day, lines, deposit)] : [],
+      depositMethod: "bank",
+      note: s.note ?? "",
+      labels: s.labels ?? [],
+      photos: s.photo === false ? [] : [slipPicture(s.customer, day, s.lines, deposit)],
+      supplier: s.supplier ?? "",
+      payer: s.payer ?? "shop",
     });
-    for (const s of STAGES.slice(1, STAGES.findIndex((x) => x.id === stage) + 1))
-      moveOrder(d, o.id, s.id);
-    // Rải thời điểm trong nhật ký để không trùng nhau.
-    const start = new Date(`${day}T08:30:00`).getTime();
-    const step = (Date.now() - start) / (o.log.length + 1);
-    o.log.forEach((x, i) => (x.at = new Date(start + i * step).toISOString()));
+    for (const x of STAGES.slice(1, STAGES.findIndex((x) => x.id === s.stage) + 1))
+      moveOrder(d, o.id, x.id);
+    made.push(o);
+    return o;
   };
+  /** Hàng của đơn về kho; mỗi dòng của đơn một danh sách số ký. */
+  const arrive = (o: Order, days: number, fabric: string, width: string, kgs: number[][]) =>
+    receiveOrder(d, o.id, {
+      date: ago(days),
+      move: false,
+      lines: kgs.map((list, i) => ({
+        line: i,
+        fabric,
+        width,
+        color: o.lines[i].color,
+        hex: "#8c9490",
+        lot: `D${o.no.slice(-2)}${i + 1}`,
+        kgs: list,
+      })),
+    });
+  const pay = (o: Order, days: number, amount: number, source: Payer, note: string) =>
+    createPayment(d, {
+      supplierId: o.supplierId!,
+      orderId: o.id,
+      date: ago(days),
+      amount,
+      source,
+      method: "bank",
+      note,
+    });
   const told = label("Đã báo đơn");
 
-  order(
-    "Cô Thu",
-    17,
-    "done",
-    [line("TB-190", "Trắng sữa", 2, "roll", 134_000, "kg", 39.2)],
-    2_000_000,
-    told,
-  );
-  order("Hoàng Lan", 14, "done", [line("NB-300", "Xám khói", 60, "kg", 118_000, "kg")], 0, told);
-  order(
-    "Mộc Miên",
-    12,
-    "done",
-    [line("CT-210", "Đỏ mận", 2, "m", 62_000, "m")],
-    0,
-    label("Cắt mẫu"),
-  );
-  order(
-    "Sáu Lành",
-    9,
-    "arrived",
-    [
-      line("DL-420", "Đen", 2000, "m", 46_000, "m"),
-      line("DL-420", "Ghi 28#", 1000, "m", 46_000, "m"),
+  // Đơn đi trọn đường: đặt nhà cung cấp, hàng về, xuất cho khách.
+  const full = order({
+    customer: "Cơ sở cô Thu",
+    days: 17,
+    stage: "arrived",
+    lines: [line("TB-190", "Trắng sữa", 2, "roll", 134_000, "kg", 96_000)],
+    deposit: 2_000_000,
+    labels: told,
+    supplier: knit,
+  });
+  arrive(full, 14, "", "", [[19.6, 19.9]]);
+  pay(full, 13, 3_792_000, "shop", "Trả đủ khi hàng về");
+  createOrderSlip(d, full.id, {
+    customerId: full.customerId,
+    date: ago(13),
+    lines: slipDraftOf(d, full).map((x) => {
+      const p = d.products.find((y) => y.id === x.productId)!;
+      return {
+        productId: p.id,
+        label: `${p.code} ${p.fabric}`,
+        color: x.color,
+        price: x.price,
+        core: d.settings.core,
+        rolls: x.picked.map((id) => ({ rollId: id, kg: d.rolls.find((r) => r.id === id)!.kg })),
+      };
+    }),
+  });
+
+  order({
+    customer: "Xưởng may Hoàng Lan",
+    days: 14,
+    stage: "done",
+    lines: [line("NB-300", "Xám khói", 60, "kg", 118_000, "kg")],
+    labels: told,
+  });
+  order({
+    customer: "Tiệm áo Mộc Miên",
+    days: 12,
+    stage: "done",
+    lines: [line("CT-210", "Đỏ mận", 2, "m", 62_000, "m")],
+    labels: label("Cắt mẫu"),
+  });
+
+  const suede = order({
+    customer: "May gia công Sáu Lành",
+    days: 9,
+    stage: "arrived",
+    lines: [
+      line("DL-420", "Đen", 6, "roll", 92_000, "kg", 68_000),
+      line("DL-420", "Ghi 28#", 4, "roll", 92_000, "kg", 68_000),
     ],
-    30_000_000,
-    told,
-  );
-  order(
-    "An Khê",
-    8,
-    "arrived",
-    [line("TL-165", "Xanh đậm 08#", 3, "roll", 76_000, "kg")],
-    5_000_000,
-    told,
-    "Hàng về đủ 3 cây, chờ cân lại để báo tiền.",
-  );
-  order(
-    "Biển Xanh",
-    6,
-    "gathered",
-    [
-      line("LV-330", "Trắng 51#", 2, "roll", 28_000, "m"),
-      line("LV-335", "Trắng", 1, "roll", 43_500, "m"),
+    deposit: 15_000_000,
+    labels: told,
+    supplier: net,
+    payer: "customer",
+  });
+  pay(suede, 8, 15_000_000, "customer", "Lấy tiền cọc của khách trả trước cho xưởng dệt");
+  arrive(suede, 2, "Da lộn thun", "1m50", [
+    [25.2, 24.8, 25.5, 25.1, 24.6, 25.3],
+    [24.9, 25.4, 25.0, 24.7],
+  ]);
+
+  const cool = order({
+    customer: "Đồng phục An Khê",
+    days: 8,
+    stage: "arrived",
+    lines: [line("TL-165", "Xanh đậm 08#", 3, "roll", 76_000, "kg", 54_000)],
+    deposit: 5_000_000,
+    labels: told,
+    note: "Hàng về đủ 3 cây, đã cân và nhập kho, chờ khách lấy.",
+    supplier: knit,
+  });
+  pay(cool, 6, 2_000_000, "shop", "Ứng trước để xưởng dệt giao hàng");
+  arrive(cool, 1, "Thun lạnh dày", "1m65", [[24.1, 23.8, 24.4]]);
+
+  order({
+    customer: "Đồ bơi Biển Xanh",
+    days: 6,
+    stage: "gathered",
+    lines: [
+      line("LV-330", "Trắng 51#", 2, "roll", 28_000, "m", 19_000),
+      line("LV-335", "Trắng", 1, "roll", 43_500, "m", 30_000),
     ],
-    3_000_000,
-    told,
-  );
-  order(
-    "Hoàng Lan",
-    5,
-    "gathered",
-    [line("CS-225", "Trắng tinh 03#", 2, "roll", 169_000, "kg")],
-    0,
-    told,
-  );
-  order(
-    "Cô Thu",
-    4,
-    "gathered",
-    [line("TB-200", "Trắng 03#", 10, "roll", 170_000, "kg")],
-    10_000_000,
-    [...told, ...label("Gấp")],
-  );
-  order(
-    "Sáu Lành",
-    3,
-    "reported",
-    [
-      line("NB-310", "Đen 1#", 110, "kg", 112_000, "kg"),
-      line("NB-310", "Trắng 2#", 110, "kg", 112_000, "kg"),
-      line("NB-310", "Xanh than 56#", 75, "kg", 115_000, "kg"),
+    deposit: 3_000_000,
+    labels: told,
+    supplier: net,
+  });
+  order({
+    customer: "Xưởng may Hoàng Lan",
+    days: 5,
+    stage: "gathered",
+    lines: [line("CS-225", "Trắng tinh 03#", 2, "roll", 169_000, "kg", 121_000)],
+    labels: told,
+    supplier: knit,
+  });
+  const bamboo = order({
+    customer: "Cơ sở cô Thu",
+    days: 4,
+    stage: "gathered",
+    lines: [line("TB-200", "Trắng 03#", 10, "roll", 170_000, "kg", 124_000)],
+    deposit: 10_000_000,
+    labels: [...told, ...label("Gấp")],
+    supplier: knit,
+    payer: "customer",
+  });
+  pay(bamboo, 3, 10_000_000, "customer", "Chuyển tiền cọc của khách cho xưởng dệt");
+  order({
+    customer: "May gia công Sáu Lành",
+    days: 3,
+    stage: "reported",
+    lines: [
+      line("NB-310", "Đen 1#", 110, "kg", 112_000, "kg", 81_000),
+      line("NB-310", "Trắng 2#", 110, "kg", 112_000, "kg", 81_000),
+      line("NB-310", "Xanh than 56#", 75, "kg", 115_000, "kg", 83_000),
     ],
-    0,
-    told,
-  );
-  order(
-    "Mộc Miên",
-    2,
-    "reported",
-    [
-      line("CT-212", "121#", 1, "roll", 158_000, "kg"),
-      line("CT-212", "126#", 1, "roll", 158_000, "kg"),
+    labels: told,
+    supplier: fleece,
+  });
+  order({
+    customer: "Tiệm áo Mộc Miên",
+    days: 2,
+    stage: "reported",
+    lines: [
+      line("CT-212", "121#", 1, "roll", 158_000, "kg", 112_000),
+      line("CT-212", "126#", 1, "roll", 158_000, "kg", 112_000),
     ],
-    0,
-    told,
-  );
-  order(
-    "An Khê",
-    1,
-    "new",
-    [line("ML-155", "Vàng chanh", 4, "roll", 74_000, "kg")],
-    0,
-    label("Gấp"),
-    "Khách cần trước cuối tháng.",
-  );
-  order(
-    "Biển Xanh",
-    0,
-    "new",
-    [line("LV-330", "Xanh ngọc", 300, "m", 28_000, "m")],
-    0,
-    [],
-    "",
-    false,
-  );
+    labels: told,
+    supplier: knit,
+  });
+  // Mã và màu này kho đang có sẵn, không cần đặt nhà cung cấp.
+  order({
+    customer: "Đồng phục An Khê",
+    days: 1,
+    stage: "new",
+    lines: [line("ML-150", "Xanh da trời", 4, "roll", 74_000, "kg")],
+    labels: label("Gấp"),
+    note: "Khách cần trước cuối tháng.",
+  });
+  order({
+    customer: "Đồ bơi Biển Xanh",
+    days: 0,
+    stage: "new",
+    lines: [line("LV-330", "Xanh ngọc", 300, "m", 28_000, "m", 19_000)],
+    photo: false,
+    supplier: net,
+  });
+
+  // Rải thời điểm trong nhật ký để không trùng nhau.
+  for (const o of made) {
+    const start = new Date(`${o.date}T08:30:00`).getTime();
+    const step = (Date.now() - start) / (o.log.length + 1);
+    o.log.forEach((x, i) => (x.at = new Date(start + i * step).toISOString()));
+  }
 }
 
 const COLORS: Record<string, string> = {
@@ -224,6 +319,7 @@ export function sampleData(): Data {
     fabric: string,
     width: string,
     days: number,
+    cost: number,
     colors: [string, number, number][],
     note = "",
   ) =>
@@ -235,13 +331,14 @@ export function sampleData(): Data {
         color,
         hex: COLORS[color],
         lot: `N${days}${i + 1}`,
+        cost,
         kgs: Array.from({ length: count }, (_, k) =>
           Number((base + ((k * 5) % 8) * 0.3).toFixed(1)),
         ),
       })),
     }).productId;
 
-  const cotton = stock("CT-210", "Cotton 4 chiều", "1m70", 42, [
+  const cotton = stock("CT-210", "Cotton 4 chiều", "1m70", 42, 92_000, [
     ["Trắng sữa", 14, 20.4],
     ["Đen tuyền", 12, 20.9],
     ["Xanh chàm", 9, 19.8],
@@ -253,6 +350,7 @@ export function sampleData(): Data {
     "Mè kim thể thao",
     "1m65",
     40,
+    52_000,
     [
       ["Trắng tuyết", 16, 18.7],
       ["Xanh da trời", 10, 18.9],
@@ -260,33 +358,33 @@ export function sampleData(): Data {
     ],
     "Lò nhuộm giao đợt 1",
   );
-  const net = stock("LV-320", "Lưới vuông", "3m20", 36, [
+  const net = stock("LV-320", "Lưới vuông", "3m20", 36, 49_000, [
     ["Đỏ cờ", 11, 21.9],
     ["Xanh da trời", 7, 22.2],
   ]);
-  const cool = stock("TL-160", "Thun lạnh", "1m60", 33, [
+  const cool = stock("TL-160", "Thun lạnh", "1m60", 33, 54_000, [
     ["Xám khói", 13, 23.8],
     ["Trắng tuyết", 10, 23.5],
     ["Đen tuyền", 8, 24.1],
   ]);
-  const rib = stock("RB-240", "Bo rib sợi lớn", "1m20", 30, [
+  const rib = stock("RB-240", "Bo rib sợi lớn", "1m20", 30, 101_000, [
     ["Nâu gụ", 3, 8.4],
     ["Xám khói", 2, 8.8],
   ]);
-  const pique = stock("CS-220", "Cá sấu poly", "1m75", 26, [
+  const pique = stock("CS-220", "Cá sấu poly", "1m75", 26, 70_000, [
     ["Xanh cổ vịt", 9, 21.6],
     ["Vàng nghệ", 7, 22.0],
     ["Đen tuyền", 12, 21.8],
   ]);
-  const interlock = stock("IL-180", "Interlock", "1m80", 22, [
+  const interlock = stock("IL-180", "Interlock", "1m80", 22, 69_000, [
     ["Vàng nghệ", 6, 25.2],
     ["Hồng đào", 4, 25.6],
   ]);
-  const fleece = stock("NB-300", "Nỉ chân cua", "1m80", 21, [
+  const fleece = stock("NB-300", "Nỉ chân cua", "1m80", 21, 84_000, [
     ["Xám khói", 3, 24.8],
     ["Xanh lá mạ", 2, 24.4],
   ]);
-  const jersey = stock("TB-190", "Thun bamboo", "1m70", 19, [["Trắng sữa", 4, 19.3]]);
+  const jersey = stock("TB-190", "Thun bamboo", "1m70", 19, 96_000, [["Trắng sữa", 4, 19.3]]);
 
   const customer = (name: string, phone: string, address: string, opening = 0) =>
     saveCustomer(d, null, { name, phone, address, opening, note: "" }).id;
@@ -305,6 +403,7 @@ export function sampleData(): Data {
       label: `${p.code} ${p.fabric}`,
       color,
       price,
+      core: d.settings.core,
       rolls: d.rolls
         .filter((r) => r.productId === productId && r.color === color && r.slipId === null)
         .slice(0, count)
@@ -363,6 +462,7 @@ export function sampleData(): Data {
     label: "Bo cổ dệt kim",
     color: "Đen tuyền",
     price: 155_000,
+    core: 0,
     rolls: [8.4, 7.9].map((kg) => ({ rollId: null, kg })),
   });
   sell(moc, 1, take(interlock, "Hồng đào", 2, 97_000));

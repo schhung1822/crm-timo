@@ -3,7 +3,14 @@
 import { useSearchParams } from "next/navigation";
 import { useId, useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import { Field, goldButton, PageTitle, Picker, TextInput } from "@/components/app/bits";
+import {
+  Field,
+  goldButton,
+  MoneyInput,
+  PageTitle,
+  Picker,
+  TextInput,
+} from "@/components/app/bits";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -15,7 +22,14 @@ import { knownColors } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 
-type Line = { key: number; color: string; hex: string; lot: string; weights: KgDraft };
+type Line = {
+  key: number;
+  color: string;
+  hex: string;
+  lot: string;
+  cost: number;
+  weights: KgDraft;
+};
 
 let lastKey = 0;
 const newLine = (): Line => ({
@@ -23,6 +37,7 @@ const newLine = (): Line => ({
   color: "",
   hex: "#8c9490",
   lot: "",
+  cost: 0,
   weights: { kgs: [], pending: "" },
 });
 
@@ -87,7 +102,13 @@ export function ImportView() {
         product: mode === "old" ? { id: productId ?? -1 } : fresh,
         date: day,
         note,
-        lines: lines.map((l) => ({ color: l.color, hex: l.hex, lot: l.lot, kgs: l.weights.kgs })),
+        lines: lines.map((l) => ({
+          color: l.color,
+          hex: l.hex,
+          lot: l.lot,
+          cost: l.cost,
+          kgs: l.weights.kgs,
+        })),
       });
     });
     if (!doc) return;
@@ -176,7 +197,7 @@ export function ImportView() {
             {lines.map((l) => (
               <Card key={l.key}>
                 <CardContent className="flex flex-col gap-4">
-                  <div className="grid grid-cols-[2.5rem_1fr_auto] items-end gap-3 sm:grid-cols-[2.5rem_1fr_10rem_auto]">
+                  <div className="grid grid-cols-[2.5rem_1fr_auto] items-end gap-3 sm:grid-cols-[2.5rem_1fr_17rem_auto]">
                     <input
                       type="color"
                       aria-label="Chọn màu hiển thị"
@@ -194,15 +215,26 @@ export function ImportView() {
                         />
                       )}
                     </Field>
-                    <Field label="Mẻ nhuộm" className="max-sm:order-last max-sm:col-span-3">
-                      {(id) => (
-                        <TextInput
-                          id={id}
-                          value={l.lot}
-                          onChange={(e) => patch(l.key, { lot: e.target.value })}
-                        />
-                      )}
-                    </Field>
+                    <div className="grid grid-cols-2 gap-3 max-sm:order-last max-sm:col-span-3">
+                      <Field label="Mẻ nhuộm">
+                        {(id) => (
+                          <TextInput
+                            id={id}
+                            value={l.lot}
+                            onChange={(e) => patch(l.key, { lot: e.target.value })}
+                          />
+                        )}
+                      </Field>
+                      <Field label="Giá nhập (đ/kg)">
+                        {(id) => (
+                          <MoneyInput
+                            id={id}
+                            value={l.cost}
+                            onChange={(cost) => patch(l.key, { cost })}
+                          />
+                        )}
+                      </Field>
+                    </div>
                     <Button
                       type="button"
                       variant="ghost"

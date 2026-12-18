@@ -11,10 +11,12 @@ import {
   balanceOf,
   ledger,
   lineKg,
+  lineNet,
   lotsOf,
   METHOD_LABEL,
   lineTotal,
   slipKg,
+  slipNet,
   slipRolls,
   type DocKind,
 } from "@/lib/queries";
@@ -43,7 +45,7 @@ export function DocumentDialog({ doc, onClose }: { doc: DocRef | null; onClose: 
   const shown = useLast(doc);
   return (
     <Dialog open={doc !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-xl" bodyClassName="grid-rows-[auto_minmax(0,1fr)_auto]">
+      <DialogContent className="sm:max-w-2xl" bodyClassName="grid-rows-[auto_minmax(0,1fr)_auto]">
         {shown && <Preview doc={shown} />}
       </DialogContent>
     </Dialog>
@@ -198,13 +200,17 @@ function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) 
 }
 
 function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean }) {
+  // Phiếu không trừ lõi thì giữ bảng gọn như cũ.
+  const cored = slip.lines.some((l) => l.core > 0);
   return (
     <table className="w-full border-collapse">
       <thead>
         <tr className="text-left">
           <th className={cell}>Mặt hàng</th>
           <th className={`${cell} text-right`}>Cây</th>
-          <th className={`${cell} pl-3 text-right`}>Ký</th>
+          <th className={`${cell} pl-3 text-right`}>{cored ? "Ký cân" : "Ký"}</th>
+          {cored && <th className={`${cell} pl-3 text-right`}>Trừ lõi</th>}
+          {cored && <th className={`${cell} pl-3 text-right`}>Ký tính tiền</th>}
           {!hide && <th className={`${cell} pl-3 text-right`}>Đơn giá</th>}
           {!hide && <th className={`${cell} pl-3 text-right`}>Thành tiền</th>}
         </tr>
@@ -222,6 +228,12 @@ function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean
             </td>
             <td className={`${cell} text-right`}>{l.rolls.length}</td>
             <td className={`${cell} pl-3 text-right`}>{kgNum(lineKg(l))}</td>
+            {cored && (
+              <td className={`${cell} pl-3 text-right`}>
+                {l.core > 0 ? `${l.rolls.length} × ${kgNum(l.core)}` : "0"}
+              </td>
+            )}
+            {cored && <td className={`${cell} pl-3 text-right`}>{kgNum(lineNet(l))}</td>}
             {!hide && <td className={`${cell} pl-3 text-right`}>{num(l.price)}</td>}
             {!hide && <td className={`${cell} pl-3 text-right`}>{num(lineTotal(l))}</td>}
           </tr>
@@ -230,6 +242,8 @@ function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean
           <td className="pt-2">Tổng cộng</td>
           <td className="pt-2 text-right">{slipRolls(slip)}</td>
           <td className="pt-2 pl-3 text-right">{kgNum(slipKg(slip))}</td>
+          {cored && <td />}
+          {cored && <td className="pt-2 pl-3 text-right">{kgNum(slipNet(slip))}</td>}
           {!hide && <td />}
           {!hide && <td className="pt-2 pl-3 text-right">{num(slip.total)}</td>}
         </tr>

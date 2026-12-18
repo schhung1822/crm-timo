@@ -25,12 +25,13 @@ import {
 import { num } from "@/lib/format";
 import type { Level } from "@/lib/queries";
 
+/** Tên trang không hiện ra, chỉ để trình đọc màn hình; nút của trang nằm một hàng riêng. */
 export function PageTitle({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
-    <header className="mb-5 flex min-h-10 flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold">{title}</h1>
-      {children}
-    </header>
+    <>
+      <h1 className="sr-only">{title}</h1>
+      {children && <div className="mb-5 flex flex-wrap items-center justify-end gap-3">{children}</div>}
+    </>
   );
 }
 
@@ -285,6 +286,8 @@ export function Confirm({
   title,
   body,
   action,
+  cancel = "Giữ lại",
+  variant = "destructive",
   onConfirm,
 }: {
   open: boolean;
@@ -292,6 +295,8 @@ export function Confirm({
   title: string;
   body: string;
   action: string;
+  cancel?: string;
+  variant?: "default" | "destructive";
   onConfirm: () => void;
 }) {
   return (
@@ -302,9 +307,9 @@ export function Confirm({
           <DialogDescription>{body}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" size="lg" />}>Giữ lại</DialogClose>
+          <DialogClose render={<Button variant="outline" size="lg" />}>{cancel}</DialogClose>
           <Button
-            variant="destructive"
+            variant={variant}
             size="lg"
             onClick={() => {
               onOpenChange(false);

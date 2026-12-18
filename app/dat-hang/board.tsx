@@ -6,7 +6,16 @@ import { cn } from "cn";
 import { ArrowRightIcon, ImagesIcon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { date, money, num } from "@/lib/format";
-import { movedAt, nextStage, orderLineText, STAGES } from "@/lib/orders";
+import {
+  heldRolls,
+  isWaiting,
+  movedAt,
+  nextStage,
+  orderLineText,
+  orderReady,
+  STAGES,
+} from "@/lib/orders";
+import { useData } from "@/lib/store";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { Photo } from "./photos";
@@ -25,7 +34,14 @@ export function Board({
   onMove: (id: number, stage: Stage) => void;
   onAdd: (stage: Stage) => void;
 }) {
+  const data = useData();
   const { board, ghost, drag, over, start } = useCardDrag(onMove);
+  /** Nhãn nhỏ trên thẻ: hàng của đơn đã nằm trong kho, hoặc kho có sẵn nên khỏi đặt. */
+  const stockNote = (o: Order) => {
+    const held = heldRolls(data, o.id).length;
+    if (held) return `Trong kho ${held} cây`;
+    return isWaiting(o) && orderReady(data, o) ? "Kho có sẵn" : undefined;
+  };
   const [limits, setLimits] = useState<Partial<Record<Stage, number>>>({});
   const dragged = drag && orders.find((o) => o.id === drag.id);
 
@@ -34,7 +50,7 @@ export function Board({
       <div
         ref={board}
         className={cn(
-          "-mx-4 flex h-[calc(100dvh-16rem)] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
+          "-mx-4 flex h-[calc(100dvh-12.25rem-env(safe-area-inset-top))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
           !drag && "max-md:snap-x max-md:snap-mandatory",
         )}
       >
@@ -70,6 +86,7 @@ export function Board({
                   <li key={o.id}>
                     <Card
                       order={o}
+                      stock={stockNote(o)}
                       onOpen={() => onOpen(o.id)}
                       onMove={(to) => onMove(o.id, to)}
                       onPointerDown={(e) => start(e, o.id, o.stage)}
@@ -108,7 +125,7 @@ export function Board({
             className="pointer-events-none fixed top-0 left-0 z-50 rounded-xl shadow-xl"
             style={{ width: drag.width, transform: `translate(${drag.x}px, ${drag.y}px)` }}
           >
-            <Card order={dragged} />
+            <Card order={dragged} stock={stockNote(dragged)} />
           </div>,
           document.body,
         )}
@@ -118,12 +135,14 @@ export function Board({
 
 function Card({
   order: o,
+  stock,
   className,
   onOpen,
   onMove,
   onPointerDown,
 }: {
   order: Order;
+  stock?: string;
   className?: string;
   onOpen?: () => void;
   onMove?: (stage: Stage) => void;
@@ -173,6 +192,11 @@ function Card({
                   và {o.lines.length - shown.length} dòng nữa
                 </span>
               )}
+            </span>
+          )}
+          {stock && (
+            <span className="self-start rounded-md bg-gold/30 px-2 py-0.5 text-xs font-semibold text-navy">
+              {stock}
             </span>
           )}
           <span className="flex items-center justify-between gap-2 text-muted-foreground">

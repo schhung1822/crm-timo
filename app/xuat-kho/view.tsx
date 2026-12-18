@@ -1,8 +1,9 @@
 "use client";
 
+import { useRouter, useSearchParams } from "next/navigation";
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import {
   Empty,
   Field,
@@ -22,7 +23,16 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { buildSlip, createSlip, type SlipInput } from "@/lib/actions";
 import { kg, kgNum, matches, money, sumKg, today } from "@/lib/format";
-import { balanceOf, lastPrice, lineKg, lineTotal, stockOf } from "@/lib/queries";
+import { createOrderSlip, slipDraftOf } from "@/lib/orders";
+import {
+  balanceOf,
+  canTake,
+  lastPrice,
+  lineKg,
+  lineNet,
+  lineTotal,
+  stockOf,
+} from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Data, SlipLine } from "@/lib/types";
@@ -34,6 +44,7 @@ type StockLine = {
   color: string;
   picked: number[];
   price: number;
+  core: number;
 };
 type DirectLine = {
   key: number;
@@ -42,18 +53,20 @@ type DirectLine = {
   color: string;
   weights: KgDraft;
   price: number;
+  core: number;
 };
 type Line = StockLine | DirectLine;
 
 let lastKey = 0;
 
-function toSlipLine(d: Data, line: Line): SlipLine {
+function toSlipLine(d: Data, line: Line, orderId: number | null): SlipLine {
   if (line.type === "direct")
     return {
       productId: null,
       label: line.label.trim(),
       color: line.color.trim(),
       price: line.price,
+      core: line.core,
       rolls: line.weights.kgs.map((v) => ({ rollId: null, kg: v })),
     };
   const p = d.products.find((x) => x.id === line.productId);
@@ -62,8 +75,9 @@ function toSlipLine(d: Data, line: Line): SlipLine {
     label: p ? `${p.code} ${p.fabric}` : "Mã hàng đã xoá",
     color: line.color,
     price: line.price,
+    core: line.core,
     rolls: line.picked.flatMap((id) => {
-      const roll = d.rolls.find((r) => r.id === id && r.slipId === null);
+      const roll = d.rolls.find((r) => r.id === id && canTake(r, orderId));
       return roll ? [{ rollId: id, kg: roll.kg }] : [];
     }),
   };
@@ -77,6 +91,30 @@ export function SlipView() {
   const [picking, setPicking] = useState(false);
   const [adding, setAdding] = useState(false);
   const [doc, setDoc] = useState<DocRef | null>(null);
+  const [linked, setLinked] = useState<number | null>(null);
+  const router = useRouter();
+
+  // Mở từ nút "Xuất cho khách" của một đơn đặt hàng: điền sẵn khách và hàng của đơn.
+  const asked = useSearchParams().get("don");
+  const [applied, setApplied] = useState<string | null>(null);
+  if (asked !== applied) {
+    setApplied(asked);
+    const from = data.orders.find((o) => o.id === Number(asked));
+    if (from) {
+      setLinked(from.id);
+      setCustomerId(from.customerId);
+      setLines(
+        slipDraftOf(data, from).map((x, i) => ({
+          ...x,
+          key: -1 - i,
+          type: "stock",
+          core: data.settings.core,
+        })),
+      );
+    }
+  }
+  const order = data.orders.find((o) => o.id === linked);
+  const orderId = order?.id ?? null;
   // Phiếu đang soạn được giữ khi chuyển trang, còn các hộp thoại thì đóng lại.
   useLayoutEffect(
     () => () => {
@@ -89,9 +127,11 @@ export function SlipView() {
 
   const customer = data.customers.find((c) => c.id === customerId);
   const balance = customer ? balanceOf(data, customer) : 0;
-  const slipLines = lines.map((l) => toSlipLine(data, l));
+  const slipLines = lines.map((l) => toSlipLine(data, l, orderId));
   const total = slipLines.reduce((n, l) => n + lineTotal(l), 0);
   const rolls = slipLines.reduce((n, l) => n + l.rolls.length, 0);
+  const gross = sumKg(slipLines.map(lineKg));
+  const net = sumKg(slipLines.map(lineNet));
 
   const patch = (key: number, next: Partial<StockLine> | Partial<DirectLine>) =>
     setLines((all) => all.map((l) => (l.key === key ? ({ ...l, ...next } as Line) : l)));
@@ -99,7 +139,7 @@ export function SlipView() {
   const input = (): SlipInput => {
     if (lines.some((l) => l.type === "direct" && l.weights.pending.trim()))
       throw new Error("Còn số ký chưa đọc được, hãy sửa hoặc xoá đi.");
-    return { customerId, date: day, lines: slipLines };
+    return { customerId, date: day, lines: slipLines, orderId };
   };
 
   const preview = () => {
@@ -108,13 +148,25 @@ export function SlipView() {
   };
 
   const save = () => {
-    const slip = attempt((d) => createSlip(d, input()));
-    if (!slip) return;
-    toast(`Đã tạo phiếu ${slip.no}.`);
+    const made = attempt((d) =>
+      orderId === null
+        ? { slip: createSlip(d, input()), done: false }
+        : createOrderSlip(d, orderId, input()),
+    );
+    if (!made) return;
+    const { slip } = made;
+    toast(
+      made.done
+        ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chuyển sang Hoàn thành.`
+        : `Đã tạo phiếu ${slip.no}.`,
+    );
     setLines([]);
     setCustomerId(null);
+    setLinked(null);
     setDay(today());
     setDoc({ kind: "slip", id: slip.id });
+    // Bỏ mã đơn khỏi địa chỉ để lần sau bấm lại nút của đơn vẫn điền sẵn.
+    if (asked) router.replace("/xuat-kho");
   };
 
   const addDirect = () =>
@@ -127,6 +179,7 @@ export function SlipView() {
         color: "",
         weights: { kgs: [], pending: "" },
         price: 0,
+        core: data.settings.core,
       },
     ]);
 
@@ -141,6 +194,7 @@ export function SlipView() {
         color,
         picked: [],
         price: lastPrice(data, productId, customerId),
+        core: data.settings.core,
       },
     ]);
   };
@@ -150,6 +204,23 @@ export function SlipView() {
       <PageTitle title="Xuất kho" />
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
         <div className="flex min-w-0 flex-col gap-4">
+          {order && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-gold bg-gold/15 py-2 pr-2 pl-4">
+              <p>
+                Xuất cho đơn <b>{order.no}</b> của {order.customer}.
+                {order.deposit > 0 &&
+                  ` Tiền cọc ${money(order.deposit)} đã nằm trong công nợ của khách.`}
+              </p>
+              <Button
+                variant="ghost"
+                size="icon-lg"
+                aria-label="Bỏ gắn với đơn đặt hàng"
+                onClick={() => setLinked(null)}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
             <Field
               label="Khách hàng"
@@ -164,7 +235,11 @@ export function SlipView() {
                     id={id}
                     value={customerId}
                     placeholder="Chọn khách"
-                    onChange={setCustomerId}
+                    onChange={(id) => {
+                      setCustomerId(id);
+                      // Đổi sang khách khác thì phiếu không còn là của đơn đó nữa.
+                      if (order && id !== order.customerId) setLinked(null);
+                    }}
                     className="min-w-0 flex-1"
                     options={[...data.customers]
                       .sort((a, b) => a.name.localeCompare(b.name, "vi"))
@@ -203,6 +278,7 @@ export function SlipView() {
                 key={line.key}
                 line={line}
                 slipLine={slipLines[i]}
+                orderId={orderId}
                 onChange={(next) => patch(line.key, next)}
                 onRemove={() => setLines((all) => all.filter((l) => l.key !== line.key))}
               />
@@ -228,8 +304,16 @@ export function SlipView() {
               <dd>{lines.length}</dd>
               <dt>Số cây</dt>
               <dd>{rolls}</dd>
-              <dt>Tổng ký</dt>
-              <dd>{kg(sumKg(slipLines.map(lineKg)))}</dd>
+              <dt>Tổng ký cân</dt>
+              <dd>{kg(gross)}</dd>
+              {net !== gross && (
+                <>
+                  <dt>Trừ lõi</dt>
+                  <dd>{kg(sumKg([gross, -net]))}</dd>
+                  <dt>Ký tính tiền</dt>
+                  <dd>{kg(net)}</dd>
+                </>
+              )}
               <dt>Tiền hàng</dt>
               <dd className="text-xl font-semibold">{money(total)}</dd>
               {customer && (
@@ -255,6 +339,7 @@ export function SlipView() {
         open={picking}
         onOpenChange={setPicking}
         taken={lines.flatMap((l) => (l.type === "stock" ? [`${l.productId}|${l.color}`] : []))}
+        orderId={orderId}
         onPick={addStock}
       />
       <CustomerFormDialog open={adding} onOpenChange={setAdding} onSaved={setCustomerId} />
@@ -266,14 +351,18 @@ export function SlipView() {
 function LineCard({
   line,
   slipLine,
+  orderId,
   onChange,
   onRemove,
 }: {
   line: Line;
   slipLine: SlipLine;
+  orderId: number | null;
   onChange: (next: Partial<StockLine> | Partial<DirectLine>) => void;
   onRemove: () => void;
 }) {
+  const gross = lineKg(slipLine);
+  const net = lineNet(slipLine);
   return (
     <Card>
       <CardContent className="flex flex-col gap-4">
@@ -292,7 +381,7 @@ function LineCard({
         </div>
 
         {line.type === "stock" ? (
-          <RollPicker line={line} onChange={(picked) => onChange({ picked })} />
+          <RollPicker line={line} orderId={orderId} onChange={(picked) => onChange({ picked })} />
         ) : (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -319,6 +408,8 @@ function LineCard({
           </>
         )}
 
+        <CoreChoice value={line.core} onChange={(core) => onChange({ core })} />
+
         <div className="flex flex-wrap items-end justify-between gap-4 border-t pt-4">
           <Field label="Đơn giá (đ/kg)" className="w-36">
             {(id) => (
@@ -327,8 +418,13 @@ function LineCard({
           </Field>
           <p className="text-right">
             <span className="block text-muted-foreground">
-              {slipLine.rolls.length} cây, {kg(lineKg(slipLine))}
+              {slipLine.rolls.length} cây, cân {kg(gross)}
             </span>
+            {net !== gross && (
+              <span className="block text-muted-foreground">
+                trừ lõi {kg(sumKg([gross, -net]))}, tính tiền {kg(net)}
+              </span>
+            )}
             <span className="text-base font-semibold">{money(lineTotal(slipLine))}</span>
           </p>
         </div>
@@ -337,14 +433,98 @@ function LineCard({
   );
 }
 
-function RollPicker({ line, onChange }: { line: StockLine; onChange: (ids: number[]) => void }) {
-  const rolls = useData().rolls.filter(
+const CORES = [
+  { value: 0, label: "Không trừ" },
+  { value: 0.5, label: "0,5 kg" },
+  { value: 1, label: "1 kg" },
+];
+
+/** Số ký lõi trừ ở mỗi cây: bấm mức có sẵn hoặc gõ số khác. */
+function CoreChoice({ value, onChange }: { value: number; onChange: (core: number) => void }) {
+  const [other, setOther] = useState(() => !CORES.some((c) => c.value === value));
+  const [text, setText] = useState(() => (other ? String(value).replace(".", ",") : ""));
+  const pill =
+    "h-9 rounded-md border px-3 font-medium outline-none transition-colors hover:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+  const on = "border-primary bg-primary text-primary-foreground";
+  return (
+    <div role="group" aria-label="Trừ lõi mỗi cây" className="flex flex-col gap-2">
+      <p className="font-medium">Trừ lõi mỗi cây</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {CORES.map((c) => {
+          const active = !other && value === c.value;
+          return (
+            <button
+              key={c.value}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                setOther(false);
+                onChange(c.value);
+              }}
+              className={cn(pill, active && on)}
+            >
+              {c.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          aria-pressed={other}
+          onClick={() => {
+            setOther(true);
+            setText(value ? String(value).replace(".", ",") : "");
+          }}
+          className={cn(pill, other && on)}
+        >
+          Số khác
+        </button>
+        {other && (
+          <label className="flex items-center gap-2">
+            <TextInput
+              aria-label="Số ký lõi khác"
+              inputMode="decimal"
+              placeholder="0,7"
+              className="h-9 w-20 text-right"
+              value={text}
+              onChange={(e) => {
+                const typed = e.target.value.replace(/[^\d.,]/g, "");
+                const n = Number(typed.replace(",", "."));
+                setText(typed);
+                onChange(Number.isFinite(n) ? n : 0);
+              }}
+            />
+            kg
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RollPicker({
+  line,
+  orderId,
+  onChange,
+}: {
+  line: StockLine;
+  orderId: number | null;
+  onChange: (ids: number[]) => void;
+}) {
+  const inStock = useData().rolls.filter(
     (r) => r.productId === line.productId && r.color === line.color && r.slipId === null,
   );
+  const rolls = inStock.filter((r) => canTake(r, orderId));
+  const held = inStock.length - rolls.length;
   const picked = rolls.filter((r) => line.picked.includes(r.id)).map((r) => r.id);
   const all = picked.length === rolls.length;
   if (!rolls.length)
-    return <p className="text-destructive">Màu này vừa hết trong kho. Hãy bỏ dòng này.</p>;
+    return (
+      <p className="text-destructive">
+        {held
+          ? `${held} cây còn lại đang giữ cho đơn đặt hàng khác. Hãy bỏ dòng này.`
+          : "Màu này vừa hết trong kho. Hãy bỏ dòng này."}
+      </p>
+    );
 
   return (
     <div role="group" aria-label="Chọn cây giao cho khách">
@@ -379,12 +559,17 @@ function RollPicker({ line, onChange }: { line: StockLine; onChange: (ids: numbe
             >
               <span className="block text-base font-semibold">{kgNum(r.kg)}</span>
               <span className={cn("block truncate text-xs", !on && "text-muted-foreground")}>
-                {r.lot ? `Mẻ ${r.lot}` : "kg"}
+                {r.orderId !== null ? "Giữ cho đơn" : r.lot ? `Mẻ ${r.lot}` : "kg"}
               </span>
             </button>
           );
         })}
       </div>
+      {held > 0 && (
+        <p className="mt-2 text-muted-foreground">
+          Không tính {held} cây đang giữ cho đơn đặt hàng khác.
+        </p>
+      )}
     </div>
   );
 }
@@ -393,17 +578,24 @@ function StockPicker({
   open,
   onOpenChange,
   taken,
+  orderId,
   onPick,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   taken: string[];
+  orderId: number | null;
   onPick: (productId: number, color: string) => void;
 }) {
   const data = useData();
   const [query, setQuery] = useState("");
   const options = data.products
-    .flatMap((p) => stockOf(data, p).colors.map((c) => ({ ...c, product: p })))
+    .flatMap((p) =>
+      stockOf(data, p).colors.map((c) => {
+        const rolls = c.rolls.filter((r) => canTake(r, orderId));
+        return { ...c, rolls, kg: sumKg(rolls.map((r) => r.kg)), product: p };
+      }),
+    )
     .filter(
       (o) =>
         o.rolls.length > 0 &&

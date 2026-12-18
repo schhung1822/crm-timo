@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { upgradeOrder } from "./orders";
 import { addSampleOrders, emptyData, sampleData } from "./sample";
 import { toast } from "./toast";
 import type { Data } from "./types";
@@ -36,6 +37,17 @@ export function upgrade(old: Data): Data {
   };
   if (!old.labels) d.seq.id += empty.labels.length;
   if (!old.labels) d.labels = empty.labels.map((l, i) => ({ ...l, id: d.seq.id - i }));
+  // `??=` vì sổ lưu từ bản trước chưa có các trường này.
+  for (const r of d.rolls) {
+    r.orderId ??= null;
+    r.cost ??= 0;
+  }
+  for (const s of d.slips) {
+    s.orderId ??= null;
+    for (const l of s.lines) l.core ??= 0;
+  }
+  for (const r of d.receipts) r.orderId ??= null;
+  for (const o of d.orders) upgradeOrder(d, o);
   if (!old.orders && d.sample) addSampleOrders(d);
   return d;
 }

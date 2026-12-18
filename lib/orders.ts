@@ -1,5 +1,17 @@
-import { docNo, need, nextId } from "./actions";
-import type { Data, Label, Order, OrderLine, Stage, Unit } from "./types";
+import { createSlip, docNo, importRolls, need, nextId, type SlipInput } from "./actions";
+import { fold, kg as kgText, money, sumKg, today } from "./format";
+import { canTake, lastPrice } from "./queries";
+import type {
+  Data,
+  Label,
+  Order,
+  OrderLine,
+  Payer,
+  Receipt,
+  Roll,
+  Stage,
+  Unit,
+} from "./types";
 
 export const STAGES: { id: Stage; label: string }[] = [
   { id: "new", label: "Lên đơn" },
@@ -9,10 +21,17 @@ export const STAGES: { id: Stage; label: string }[] = [
   { id: "done", label: "Hoàn thành" },
 ];
 
-export const stageLabel = (id: Stage) => STAGES.find((s) => s.id === id)!.label;
-export const nextStage = (id: Stage) => STAGES[STAGES.findIndex((s) => s.id === id) + 1];
+const stageIndex = (id: Stage) => STAGES.findIndex((s) => s.id === id);
+export const stageLabel = (id: Stage) => STAGES[stageIndex(id)].label;
+export const nextStage = (id: Stage) => STAGES[stageIndex(id) + 1];
+/** Đơn còn đang chờ hàng từ nhà cung cấp. */
+export const isWaiting = (o: Pick<Order, "stage">) => stageIndex(o.stage) < stageIndex("arrived");
 
 export const UNIT_LABEL: Record<Unit, string> = { roll: "cây", kg: "kg", m: "m" };
+export const PAYER_LABEL: Record<Payer, string> = {
+  shop: "Xưởng ứng trước",
+  customer: "Khách thanh toán",
+};
 
 const qtyFormat = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 export const qtyNum = (n: number) => qtyFormat.format(n);
@@ -44,6 +63,26 @@ export function orderTotal(o: Pick<Order, "lines">) {
   return o.lines.length ? sum : null;
 }
 
+/** Tiền vải phải trả nhà cung cấp; null khi có dòng đã ghi giá nhập mà chưa đủ số để tính. */
+export function orderCost(o: Pick<Order, "lines">) {
+  let sum = 0;
+  for (const l of o.lines) {
+    if (!l.cost) continue;
+    const amount = billed(l);
+    if (!amount) return null;
+    sum += Math.round(amount * l.cost);
+  }
+  return sum;
+}
+
+/** Lãi tạm tính của đơn; null khi chưa đủ giá bán, giá nhập hoặc số lượng. */
+export function orderProfit(o: Pick<Order, "lines">) {
+  const total = orderTotal(o);
+  const cost = orderCost(o);
+  if (total === null || cost === null || !o.lines.every((l) => l.cost > 0)) return null;
+  return total - cost;
+}
+
 export const orderLineText = (l: OrderLine) =>
   [l.product, l.color, l.qty > 0 && `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}`]
     .filter(Boolean)
@@ -54,15 +93,78 @@ export const movedAt = (o: Order) => o.log.findLast((x) => x.stage)?.at ?? "";
 
 const now = () => new Date().toISOString();
 
-export type OrderInput = Omit<Order, "id" | "no" | "log">;
+/** Mã hàng trong kho ứng với chữ gõ trên đơn: đúng mã, hoặc đủ "mã + tên vải". */
+export function findProduct(d: Data, text: string) {
+  const t = fold(text.trim());
+  if (!t) return undefined;
+  return d.products.find((p) => fold(p.code) === t || fold(`${p.code} ${p.fabric}`) === t);
+}
 
-function clean(input: OrderInput): OrderInput {
-  const customer = input.customer.trim();
-  need(customer, "Chưa nhập tên khách hàng.");
+/** Cây trong kho mà một dòng của đơn lấy được. Dòng không ghi màu thì tính mọi màu. */
+export function lineStock(
+  d: Data,
+  line: Pick<OrderLine, "product" | "color">,
+  orderId: number | null = null,
+) {
+  const product = findProduct(d, line.product);
+  const wanted = fold(line.color.trim());
+  const color = product?.colors.find((c) => fold(c.name) === wanted);
+  const rolls: Roll[] = product
+    ? d.rolls.filter(
+        (r) =>
+          r.productId === product.id && canTake(r, orderId) && (!wanted || r.color === color?.name),
+      )
+    : [];
+  return { product, color, rolls, kg: sumKg(rolls.map((r) => r.kg)) };
+}
+
+/** Kho có đủ cho mọi dòng của đơn, không cần đặt nhà cung cấp. Hàng đặt theo mét thì không so được. */
+export function orderReady(d: Data, o: Order) {
+  return (
+    o.lines.length > 0 &&
+    o.lines.every((l) => {
+      const { rolls, kg } = lineStock(d, l, o.id);
+      if (!rolls.length || l.unit === "m") return false;
+      return l.unit === "roll" ? rolls.length >= l.qty : kg >= l.qty;
+    })
+  );
+}
+
+/** Cây đã về kho và đang giữ cho đơn này. */
+export const heldRolls = (d: Data, orderId: number) =>
+  d.rolls.filter((r) => r.orderId === orderId && r.slipId === null);
+
+export type OrderInput = Omit<Order, "id" | "no" | "log" | "customerId" | "supplierId"> & {
+  /** Tên nhà cung cấp, để trống nếu lấy hàng sẵn trong kho */
+  supplier: string;
+  depositMethod: Receipt["method"];
+};
+
+/** Gõ tên chưa có trong danh sách thì thêm luôn, để đơn nào cũng gắn với một khách có sổ nợ. */
+function linkCustomer(d: Data, name: string) {
+  const found = d.customers.find((c) => fold(c.name) === fold(name));
+  if (found) return found;
+  const customer = { id: nextId(d), name, phone: "", address: "", note: "", opening: 0 };
+  d.customers.push(customer);
+  return customer;
+}
+
+function linkSupplier(d: Data, name: string) {
+  if (!name) return null;
+  const found = d.suppliers.find((s) => fold(s.name) === fold(name));
+  if (found) return found;
+  const supplier = { id: nextId(d), name, phone: "", note: "" };
+  d.suppliers.push(supplier);
+  return supplier;
+}
+
+function build(d: Data, input: OrderInput) {
+  const name = input.customer.trim();
+  need(name, "Chưa nhập tên khách hàng.");
   need(input.date, "Chưa chọn ngày đặt.");
   const lines = input.lines
     .map((l) => ({ ...l, product: l.product.trim(), color: l.color.trim() }))
-    .filter((l) => l.product || l.color || l.qty || l.price);
+    .filter((l) => l.product || l.color || l.qty || l.price || l.cost);
   for (const l of lines) {
     need(l.product, "Có dòng chưa nhập sản phẩm.");
     need(
@@ -70,17 +172,60 @@ function clean(input: OrderInput): OrderInput {
       `${l.product}: số lượng chưa đúng. Ví dụ 2, 110,5 hoặc 2.000.`,
     );
   }
-  return { ...input, customer, lines, note: input.note.trim() };
+  const customer = linkCustomer(d, name);
+  return {
+    customer: customer.name,
+    customerId: customer.id,
+    supplierId: linkSupplier(d, input.supplier.trim())?.id ?? null,
+    payer: input.payer,
+    date: input.date,
+    stage: input.stage,
+    lines,
+    deposit: input.deposit,
+    note: input.note.trim(),
+    labels: input.labels,
+    photos: input.photos,
+  };
+}
+
+/** Giữ cho tiền cọc của đơn luôn có đúng một phiếu thu trong công nợ của khách. */
+function syncDeposit(d: Data, order: Order, method: Receipt["method"], date: string) {
+  const at = d.receipts.findIndex((r) => r.orderId === order.id);
+  if (order.deposit <= 0) {
+    if (at >= 0) d.receipts.splice(at, 1);
+  } else if (at >= 0) {
+    Object.assign(d.receipts[at], { customerId: order.customerId, amount: order.deposit, method });
+  } else {
+    d.receipts.push({
+      id: nextId(d),
+      no: docNo("PT", ++d.seq.receipt),
+      customerId: order.customerId,
+      date,
+      amount: order.deposit,
+      method,
+      note: `Tiền cọc đơn ${order.no}`,
+      orderId: order.id,
+    });
+  }
+}
+
+function setStage(d: Data, order: Order, stage: Stage) {
+  if (order.stage === stage) return;
+  order.stage = stage;
+  order.log.push({ at: now(), stage });
+  // Đơn xong rồi thì cây còn lại trở về hàng bán tự do.
+  if (stage === "done") for (const r of heldRolls(d, order.id)) r.orderId = null;
 }
 
 export function createOrder(d: Data, input: OrderInput) {
   const order: Order = {
-    ...clean(input),
+    ...build(d, input),
     id: nextId(d),
     no: docNo("DH", ++d.seq.order),
     log: [{ at: now(), stage: input.stage }],
   };
   d.orders.push(order);
+  syncDeposit(d, order, input.depositMethod, order.date);
   return order;
 }
 
@@ -92,16 +237,16 @@ function find(d: Data, id: number) {
 
 export function updateOrder(d: Data, id: number, input: OrderInput) {
   const order = find(d, id);
-  const next = clean(input);
-  if (next.stage !== order.stage) order.log.push({ at: now(), stage: next.stage });
-  return Object.assign(order, next);
+  const { stage, ...next } = build(d, input);
+  Object.assign(order, next);
+  setStage(d, order, stage);
+  syncDeposit(d, order, input.depositMethod, today());
+  return order;
 }
 
 export function moveOrder(d: Data, id: number, stage: Stage) {
   const order = find(d, id);
-  if (order.stage === stage) return order;
-  order.stage = stage;
-  order.log.push({ at: now(), stage });
+  setStage(d, order, stage);
   return order;
 }
 
@@ -112,8 +257,137 @@ export function commentOrder(d: Data, id: number, text: string) {
 
 export function deleteOrder(d: Data, id: number) {
   const order = find(d, id);
+  need(
+    !d.slips.some((s) => s.orderId === id),
+    "Đơn đã xuất hàng cho khách nên không xoá được. Hãy chuyển sang Hoàn thành.",
+  );
+  need(
+    !d.payments.some((p) => p.orderId === id),
+    "Đơn đã có lần trả tiền nhà cung cấp nên không xoá được.",
+  );
   d.orders = d.orders.filter((o) => o !== order);
+  d.receipts = d.receipts.filter((r) => r.orderId !== id);
+  for (const r of d.rolls) if (r.orderId === id) r.orderId = null;
   return order;
+}
+
+export type ReceiveInput = {
+  date: string;
+  /** Có chuyển đơn sang "Đã về" sau khi nhập kho không */
+  move: boolean;
+  lines: {
+    /** Vị trí dòng trong đơn */
+    line: number;
+    /** Chỉ cần khi mã hàng chưa có trong kho */
+    fabric: string;
+    width: string;
+    color: string;
+    hex: string;
+    lot: string;
+    kgs: number[];
+  }[];
+};
+
+/** Hàng của đơn về tới: ghi từng cây vào tồn kho và giữ riêng cho đơn này. */
+export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
+  const order = find(d, id);
+  const lines = input.lines.filter((l) => l.kgs.length);
+  need(lines.length, "Chưa nhập số ký của cây nào.");
+  const again = d.rolls.some((r) => r.orderId === id);
+
+  // Mỗi mã hàng một phiếu nhập, như khi nhập kho bằng tay.
+  const groups = new Map<string, typeof lines>();
+  for (const l of lines) {
+    const code = fold(order.lines[l.line].product);
+    groups.set(code, [...(groups.get(code) ?? []), l]);
+  }
+  const all: number[] = [];
+  for (const group of groups.values()) {
+    const text = order.lines[group[0].line].product;
+    const known = findProduct(d, text);
+    importRolls(d, {
+      product: known
+        ? { id: known.id }
+        : {
+            code: text,
+            fabric: group.find((l) => l.fabric.trim())?.fabric ?? "",
+            width: group.find((l) => l.width.trim())?.width ?? "",
+          },
+      date: input.date,
+      note: `Hàng về đơn ${order.no}, ${order.customer}`,
+      orderId: id,
+      lines: group.map((l) => {
+        const ordered = order.lines[l.line];
+        return {
+          color: l.color,
+          hex: l.hex,
+          lot: l.lot,
+          kgs: l.kgs,
+          cost: ordered.per === "kg" ? ordered.cost : 0,
+        };
+      }),
+    });
+    for (const l of group) {
+      all.push(...l.kgs);
+      const ordered = order.lines[l.line];
+      // Đặt theo cây, tính tiền theo ký: số ký thực về chính là tổng cân các cây.
+      if (ordered.unit === "roll" && ordered.per === "kg")
+        ordered.actual = sumKg([again ? ordered.actual : 0, ...l.kgs]);
+    }
+  }
+  order.log.push({ at: now(), text: `Nhập kho ${all.length} cây, ${kgText(sumKg(all))}` });
+  if (input.move) setStage(d, order, "arrived");
+  return { order, rolls: all.length, kg: sumKg(all) };
+}
+
+/** Các dòng điền sẵn cho phiếu xuất của một đơn: cây đang giữ cho đơn, rồi tới hàng có sẵn trong kho. */
+export function slipDraftOf(d: Data, order: Order) {
+  const draft: { productId: number; color: string; picked: number[]; price: number }[] = [];
+  const priceOf = (productId: number, color: string) => {
+    const mine = order.lines.filter(
+      (l) => l.per === "kg" && l.price > 0 && findProduct(d, l.product)?.id === productId,
+    );
+    const line = mine.find((l) => fold(l.color) === fold(color)) ?? mine[0];
+    return line?.price ?? lastPrice(d, productId, order.customerId);
+  };
+  const add = (productId: number, color: string, picked: number[]) => {
+    const line = draft.find((x) => x.productId === productId && x.color === color);
+    if (line) line.picked.push(...picked);
+    else draft.push({ productId, color, picked, price: priceOf(productId, color) });
+  };
+  for (const r of heldRolls(d, order.id)) add(r.productId, r.color, [r.id]);
+  for (const l of order.lines) {
+    const { product, color, rolls } = lineStock(d, l, order.id);
+    if (product && color && rolls.length) add(product.id, color.name, []);
+  }
+  return draft;
+}
+
+/** Tạo phiếu xuất cho một đơn. Giao hết hàng đang giữ thì đơn tự sang Hoàn thành. */
+export function createOrderSlip(d: Data, orderId: number, input: SlipInput) {
+  const order = find(d, orderId);
+  const slip = createSlip(d, { ...input, orderId });
+  order.log.push({ at: now(), text: `Xuất phiếu ${slip.no}, ${money(slip.total)}` });
+  const done = order.stage !== "done" && heldRolls(d, orderId).length === 0;
+  if (done) setStage(d, order, "done");
+  return { slip, done };
+}
+
+/** Đơn lưu từ bản trước: gắn với khách trong danh sách và đưa tiền cọc vào công nợ. */
+export function upgradeOrder(d: Data, o: Order) {
+  o.supplierId ??= null;
+  o.payer ??= "shop";
+  for (const l of o.lines) l.cost ??= 0;
+  if (o.customerId != null) return;
+  const name = fold(o.customer.trim());
+  // Đơn cũ hay ghi tên gọi tắt, nên nhận cả khi chỉ có một khách mang tên chứa chữ đó.
+  const close = d.customers.filter((c) => fold(c.name).includes(name));
+  const customer =
+    d.customers.find((c) => fold(c.name) === name) ??
+    (name && close.length === 1 ? close[0] : linkCustomer(d, o.customer.trim() || "Khách lẻ"));
+  o.customerId = customer.id;
+  o.customer = customer.name;
+  syncDeposit(d, o, "cash", o.date);
 }
 
 /** Ghi lại danh sách nhãn; nhãn có id = 0 là nhãn mới, nhãn bị bỏ thì gỡ khỏi mọi đơn. */

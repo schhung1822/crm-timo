@@ -1,25 +1,35 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { cn } from "cn";
-import { ArrowRightIcon, PencilIcon } from "lucide-react";
+import { ArrowRightIcon, PackagePlusIcon, PencilIcon, TruckIcon } from "lucide-react";
 import { Confirm, Field, goldButton, Picker, TextInput } from "@/components/app/bits";
-import { Button } from "@/components/ui/button";
+import { DocumentDialog } from "@/components/app/documents";
+import { PaymentDialog } from "@/components/app/supplier-dialogs";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { date, money, num } from "@/lib/format";
+import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
   commentOrder,
   deleteOrder,
+  heldRolls,
+  isWaiting,
   nextStage,
   orderLineTotal,
+  orderProfit,
+  orderReady,
   orderTotal,
+  PAYER_LABEL,
   qtyNum,
+  slipDraftOf,
   STAGES,
   stageLabel,
   UNIT_LABEL,
 } from "@/lib/orders";
 import { deletePhotos } from "@/lib/photos";
-import { attempt } from "@/lib/store";
+import { attempt, useData } from "@/lib/store";
+import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
@@ -31,22 +41,40 @@ function time(iso: string) {
   return `${p(t.getDate())}/${p(t.getMonth() + 1)} ${p(t.getHours())}:${p(t.getMinutes())}`;
 }
 
+const figures = "grid grid-cols-[1fr_auto] gap-y-1.5 [&_dd]:text-right [&_dt]:text-muted-foreground";
+
 export function OrderDetail({
   order: o,
   onMove,
   onEdit,
+  onReceive,
   onClose,
 }: {
   order: Order;
   onMove: (stage: Stage) => void;
   onEdit: () => void;
+  onReceive: () => void;
   onClose: () => void;
 }) {
+  const data = useData();
   const [photo, setPhoto] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const [slipId, setSlipId] = useState<number | null>(null);
   const [text, setText] = useState("");
   const next = nextStage(o.stage);
   const total = orderTotal(o);
+  const profit = orderProfit(o);
+
+  const held = heldRolls(data, o.id);
+  const slips = data.slips.filter((s) => s.orderId === o.id);
+  const shipped = slips.reduce((n, s) => n + s.total, 0);
+  const open = o.stage !== "done";
+  // Kho có hàng cho đơn: cây đã về đang giữ, hoặc hàng bán tự do trùng mã và màu.
+  const exportable = open && slipDraftOf(data, o).length > 0;
+  const ready = held.length > 0 || (isWaiting(o) && orderReady(data, o));
+  const supplier = data.suppliers.find((s) => s.id === o.supplierId);
+  const payable = orderPayable(data, o);
 
   return (
     <>
@@ -106,6 +134,64 @@ export function OrderDetail({
             <LabelChips ids={o.labels} />
           </div>
 
+          <section className="flex flex-col gap-3 rounded-xl border p-3">
+            <div>
+              <h3 className="font-semibold">Hàng trong kho</h3>
+              <p className="text-muted-foreground">
+                {held.length > 0
+                  ? `Đã về kho và đang giữ cho đơn này ${held.length} cây, ${kg(sumKg(held.map((r) => r.kg)))}.`
+                  : !open
+                    ? slips.length
+                      ? "Đơn đã giao xong."
+                      : "Đơn đã hoàn thành, không có phiếu xuất kho nào gắn với đơn."
+                    : ready
+                      ? "Kho có sẵn đủ mã và màu của đơn này, xuất được ngay mà không cần đặt nhà cung cấp."
+                      : exportable
+                        ? "Kho có sẵn một phần hàng của đơn này."
+                        : "Kho chưa có hàng của đơn này."}
+              </p>
+            </div>
+            {slips.length > 0 && (
+              <ul className="divide-y border-y">
+                {slips.map((s) => (
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSlipId(s.id)}
+                      className="flex w-full justify-between gap-3 py-2 text-left outline-none hover:underline focus-visible:underline"
+                    >
+                      <span>
+                        Đã xuất phiếu {s.no}, {date(s.date)}
+                      </span>
+                      <span className="font-medium">{money(s.total)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {open && (
+              <div className="flex flex-wrap gap-2">
+                {exportable && (
+                  <Link
+                    href={`/xuat-kho?don=${o.id}`}
+                    className={cn(
+                      buttonVariants({ variant: ready ? "default" : "outline" }),
+                      ready && goldButton,
+                      "h-10",
+                    )}
+                  >
+                    <TruckIcon />
+                    Xuất cho khách
+                  </Link>
+                )}
+                <Button variant="outline" className="h-10" onClick={onReceive}>
+                  <PackagePlusIcon />
+                  Nhập hàng về
+                </Button>
+              </div>
+            )}
+          </section>
+
           <div>
             {o.lines.length > 0 && (
               <ul className="divide-y border-y">
@@ -123,7 +209,8 @@ export function OrderDetail({
                             l.unit !== l.per &&
                               l.actual > 0 &&
                               `thực về ${qtyNum(l.actual)} ${l.per}`,
-                            l.price > 0 && `${num(l.price)} đ/${l.per}`,
+                            l.price > 0 && `bán ${num(l.price)} đ/${l.per}`,
+                            l.cost > 0 && `nhập ${num(l.cost)} đ/${l.per}`,
                           ]
                             .filter(Boolean)
                             .join(", ")}
@@ -145,19 +232,81 @@ export function OrderDetail({
                 })}
               </ul>
             )}
-            <dl className="mt-3 grid grid-cols-[1fr_auto] gap-y-1.5 [&_dd]:text-right [&_dt]:text-muted-foreground">
-              <dt>Tổng tiền</dt>
+            <dl className={cn(figures, "mt-3")}>
+              <dt>{slips.length ? "Tổng tiền tạm tính" : "Tổng tiền"}</dt>
               <dd>{total === null ? "Chưa đủ số để tính" : money(total)}</dd>
               <dt>Đã cọc</dt>
               <dd>{o.deposit > 0 ? money(o.deposit) : "Không cọc"}</dd>
-              {total !== null && (
+              {slips.length > 0 ? (
                 <>
-                  <dt>{total < o.deposit ? "Cọc dư" : "Còn phải thu"}</dt>
-                  <dd className="text-lg font-semibold">{money(Math.abs(total - o.deposit))}</dd>
+                  <dt>Đã xuất cho khách</dt>
+                  <dd className="text-lg font-semibold">{money(shipped)}</dd>
                 </>
+              ) : (
+                total !== null && (
+                  <>
+                    <dt>{total < o.deposit ? "Cọc dư" : "Còn phải thu"}</dt>
+                    <dd className="text-lg font-semibold">{money(Math.abs(total - o.deposit))}</dd>
+                  </>
+                )
               )}
             </dl>
+            <p className="mt-2 text-muted-foreground">
+              {slips.length > 0
+                ? "Tiền hàng tính theo phiếu xuất, đã trừ lõi. Số khách còn nợ xem ở Công nợ."
+                : o.deposit > 0 && "Tiền cọc đã ghi vào công nợ của khách."}
+            </p>
           </div>
+
+          {supplier && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">{supplier.name}</h3>
+                <p className="text-muted-foreground">
+                  Nhà cung cấp, {PAYER_LABEL[o.payer].toLowerCase()}
+                </p>
+              </div>
+              <dl className={figures}>
+                <dt>Tiền vải nhập</dt>
+                <dd>
+                  {payable.cost === null
+                    ? "Chờ số ký thực về"
+                    : payable.cost
+                      ? money(payable.cost)
+                      : "Chưa ghi giá nhập"}
+                </dd>
+                <dt>Đã trả</dt>
+                <dd>
+                  {money(payable.paid)}
+                  {payable.paid > 0 && (
+                    <span className="block text-muted-foreground">
+                      {[
+                        payable.byShop > 0 && `xưởng ứng ${money(payable.byShop)}`,
+                        payable.byCustomer > 0 && `khách trả ${money(payable.byCustomer)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </span>
+                  )}
+                </dd>
+                {payable.left !== null && payable.cost !== 0 && (
+                  <>
+                    <dt>{payable.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
+                    <dd className="font-semibold">{money(Math.abs(payable.left))}</dd>
+                  </>
+                )}
+                {profit !== null && (
+                  <>
+                    <dt>Lãi tạm tính</dt>
+                    <dd className="font-semibold">{money(profit)}</dd>
+                  </>
+                )}
+              </dl>
+              <Button variant="outline" className="h-10 self-start" onClick={() => setPaying(true)}>
+                Trả tiền nhà cung cấp
+              </Button>
+            </section>
+          )}
 
           {o.note && <p className="whitespace-pre-wrap">{o.note}</p>}
 
@@ -215,11 +364,24 @@ export function OrderDetail({
       </div>
 
       <PhotoViewer id={photo} onClose={() => setPhoto(null)} />
+      <DocumentDialog
+        doc={slipId === null ? null : { kind: "slip", id: slipId }}
+        onClose={() => setSlipId(null)}
+      />
+      {supplier && (
+        <PaymentDialog open={paying} onOpenChange={setPaying} supplier={supplier} orderId={o.id} />
+      )}
       <Confirm
         open={asking}
         onOpenChange={setAsking}
         title={`Xoá đơn ${o.no}?`}
-        body={`Đơn của ${o.customer} và ảnh phiếu sẽ mất, không lấy lại được.`}
+        body={[
+          `Đơn của ${o.customer} và ảnh phiếu sẽ mất, không lấy lại được.`,
+          o.deposit > 0 && `Tiền cọc ${money(o.deposit)} cũng bị gỡ khỏi công nợ của khách.`,
+          held.length > 0 && `${held.length} cây đang giữ cho đơn sẽ thành hàng bán tự do.`,
+        ]
+          .filter(Boolean)
+          .join(" ")}
         action="Xoá đơn"
         onConfirm={() => {
           const gone = attempt((d) => deleteOrder(d, o.id));

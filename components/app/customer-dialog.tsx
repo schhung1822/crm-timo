@@ -7,7 +7,7 @@ import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/di
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { deleteCustomer } from "@/lib/actions";
 import { date, kgNum, money, num } from "@/lib/format";
-import { KIND_LABEL, lineKg, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
+import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Customer } from "@/lib/types";
@@ -158,7 +158,7 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                     <tr className="border-b [&_th]:py-1.5 [&_th]:font-medium">
                       <th>Mặt hàng</th>
                       <th className="text-right">Cây</th>
-                      <th className="pl-3 text-right">Ký</th>
+                      <th className="pl-3 text-right">Ký tính tiền</th>
                       <th className="hidden pl-3 text-right sm:table-cell">Đơn giá</th>
                       <th className="pl-3 text-right">Thành tiền</th>
                     </tr>
@@ -177,7 +177,7 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                             </span>
                           </td>
                           <td className="text-right">{l.rolls.length}</td>
-                          <td className="pl-3 text-right">{kgNum(lineKg(l))}</td>
+                          <td className="pl-3 text-right">{kgNum(lineNet(l))}</td>
                           <td className="hidden pl-3 text-right sm:table-cell">{num(l.price)}</td>
                           <td className="pl-3 text-right font-medium">{num(lineTotal(l))}</td>
                         </tr>

@@ -1,5 +1,5 @@
 import { fold, kg as kgText, sumKg } from "./format";
-import { balanceOf, lineKg, lineTotal, returnedKeys, returnedKg } from "./queries";
+import { balanceOf, canTake, lineNet, lineTotal, netKg, returnedKeys, returnedKg } from "./queries";
 import type { Customer, Data, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
 
 /**
@@ -18,7 +18,9 @@ export type ImportInput = {
   product: { id: number } | { code: string; fabric: string; width: string };
   date: string;
   note: string;
-  lines: { color: string; hex: string; lot: string; kgs: number[] }[];
+  /** Hàng về cho một đơn đặt hàng thì giữ riêng cho đơn đó */
+  orderId?: number;
+  lines: { color: string; hex: string; lot: string; kgs: number[]; cost?: number }[];
 };
 
 export function importRolls(d: Data, input: ImportInput) {
@@ -72,6 +74,8 @@ export function importRolls(d: Data, input: ImportInput) {
         lot: l.lot.trim(),
         date: input.date,
         slipId: null,
+        orderId: input.orderId ?? null,
+        cost: l.cost ?? 0,
       });
     }
   }
@@ -103,7 +107,12 @@ export function deleteRoll(d: Data, id: number) {
   d.rolls = d.rolls.filter((r) => r.id !== id);
 }
 
-export type SlipInput = { customerId: number | null; date: string; lines: SlipLine[] };
+export type SlipInput = {
+  customerId: number | null;
+  date: string;
+  lines: SlipLine[];
+  orderId?: number | null;
+};
 
 /** Kiểm tra và dựng phiếu xuất nhưng chưa ghi, dùng cho cả xem trước lẫn lưu. */
 export function buildSlip(d: Data, input: SlipInput): Slip {
@@ -119,13 +128,19 @@ export function buildSlip(d: Data, input: SlipInput): Slip {
     need(l.label.trim(), "Có dòng giao thẳng chưa nhập tên hàng.");
     need(l.rolls.length, `${name}: chưa có cây nào.`);
     need(l.price > 0, `${name}: chưa nhập đơn giá.`);
-    for (const { rollId } of l.rolls) {
+    need(l.core >= 0, `${name}: số ký trừ lõi chưa hợp lệ.`);
+    for (const { rollId, kg } of l.rolls) {
+      need(
+        kg > l.core,
+        `${name}: cây ${kgText(kg)} không nặng hơn lõi ${kgText(l.core)}, hãy xem lại số trừ lõi.`,
+      );
       if (rollId === null) continue;
       const roll = d.rolls.find((r) => r.id === rollId);
       need(
         roll && roll.slipId === null && !used.has(rollId),
         `${name}: có cây không còn trong kho, hãy chọn lại.`,
       );
+      need(canTake(roll, input.orderId ?? null), `${name}: có cây đang giữ cho đơn đặt hàng khác.`);
       used.add(rollId);
     }
   }
@@ -136,6 +151,7 @@ export function buildSlip(d: Data, input: SlipInput): Slip {
     date: input.date,
     lines: input.lines,
     total: input.lines.reduce((sum, l) => sum + lineTotal(l), 0),
+    orderId: input.orderId ?? null,
   };
 }
 
@@ -152,7 +168,7 @@ export function createSlip(d: Data, input: SlipInput) {
   return slip;
 }
 
-export function createReceipt(d: Data, input: Omit<Receipt, "id" | "no">) {
+export function createReceipt(d: Data, input: Omit<Receipt, "id" | "no" | "orderId">) {
   need(input.amount > 0, "Chưa nhập số tiền thu.");
   need(input.date, "Chưa chọn ngày thu.");
   const receipt = {
@@ -160,6 +176,7 @@ export function createReceipt(d: Data, input: Omit<Receipt, "id" | "no">) {
     note: input.note.trim(),
     id: nextId(d),
     no: docNo("PT", ++d.seq.receipt),
+    orderId: null,
   };
   d.receipts.push(receipt);
   return receipt;
@@ -208,17 +225,26 @@ export function createReturn(d: Data, input: ReturnInput) {
       const [line, roll] = key.split("-").map(Number);
       const l = slip.lines[line];
       const { rollId, kg } = l.rolls[roll];
-      items.push({ line, roll, label: l.label, color: l.color, kg, price: l.price });
+      // Khách chỉ trả tiền phần ký đã trừ lõi nên trả hàng cũng tính theo số đó.
+      items.push({
+        line,
+        roll,
+        label: l.label,
+        color: l.color,
+        kg: netKg(kg, l.core),
+        price: l.price,
+      });
       const stocked = d.rolls.find((r) => r.id === rollId);
       if (restock && stocked) {
         stocked.slipId = null;
+        stocked.orderId = null;
         restocked = true;
       }
     }
     // Làm tròn theo từng mặt hàng, giống cách tính trên phiếu xuất.
     slip.lines.forEach((l, i) => {
       const kg = sumKg(items.filter((x) => x.line === i).map((x) => x.kg));
-      const left = sumKg([lineKg(l), -returnedKg(d, slip.id, i)]);
+      const left = sumKg([lineNet(l), -returnedKg(d, slip.id, i)]);
       need(kg <= left, `${l.label}: chỉ còn ${kgText(left)} chưa trả.`);
       amount += Math.round(kg * l.price);
     });
@@ -254,7 +280,10 @@ export function saveCustomer(d: Data, id: number | null, input: Omit<Customer, "
     opening: input.opening,
   };
   const existing = d.customers.find((c) => c.id === id);
-  if (existing) return Object.assign(existing, clean);
+  if (existing) {
+    for (const o of d.orders) if (o.customerId === id) o.customer = name;
+    return Object.assign(existing, clean);
+  }
   const customer = { id: nextId(d), ...clean };
   d.customers.push(customer);
   return customer;
@@ -265,6 +294,7 @@ export function deleteCustomer(d: Data, id: number) {
   need(customer, "Không tìm thấy khách.");
   const used = [...d.slips, ...d.receipts, ...d.returns].some((x) => x.customerId === id);
   need(!used, "Khách đã có giao dịch nên không xoá được.");
+  need(!d.orders.some((o) => o.customerId === id), "Khách đang có đơn đặt hàng nên không xoá được.");
   need(balanceOf(d, customer) === 0, "Khách còn nợ đầu kỳ nên không xoá được.");
   d.customers = d.customers.filter((c) => c.id !== id);
 }

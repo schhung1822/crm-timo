@@ -4,6 +4,7 @@ import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
 import { KanbanIcon, PlusIcon, TableIcon } from "lucide-react";
 import {
+  Confirm,
   DetailDialog,
   goldButton,
   PageTitle,
@@ -14,13 +15,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, matches } from "@/lib/format";
-import { moveOrder, stageLabel } from "@/lib/orders";
+import { isWaiting, moveOrder, stageLabel } from "@/lib/orders";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { Stage } from "@/lib/types";
+import type { Order, Stage } from "@/lib/types";
 import { Board } from "./board";
 import { OrderDetail } from "./order-detail";
 import { OrderFormDialog, type FormTarget } from "./order-form";
+import { ReceiveDialog, type ReceiveTarget } from "./receive";
 import { OrderTable } from "./table";
 
 export function OrdersView() {
@@ -30,11 +32,15 @@ export function OrdersView() {
   const [label, setLabel] = useState(0);
   const [openId, setOpenId] = useState<number | null>(null);
   const [target, setTarget] = useState<FormTarget | null>(null);
+  const [pending, setPending] = useState<{ order: Order; to: Stage } | null>(null);
+  const [receiving, setReceiving] = useState<ReceiveTarget | null>(null);
   // Next giữ lại trang cũ khi chuyển trang, nên tự đóng popup lúc rời đi.
   useLayoutEffect(
     () => () => {
       setOpenId(null);
       setTarget(null);
+      setPending(null);
+      setReceiving(null);
     },
     [],
   );
@@ -56,10 +62,39 @@ export function OrdersView() {
       ),
   );
 
-  const move = (id: number, stage: Stage) => {
-    const moved = attempt((d) => moveOrder(d, id, stage));
-    if (moved) toast(`${moved.customer}: đã chuyển sang ${stageLabel(stage)}.`);
+  // Bấm, chọn hay kéo thả đều phải xác nhận, để lỡ tay thì đơn không đổi trạng thái.
+  const askMove = (id: number, to: Stage) => {
+    const order = data.orders.find((o) => o.id === id);
+    if (!order || order.stage === to) return;
+    // Hàng vừa về thì kiểm và nhập kho luôn, thay cho câu hỏi xác nhận.
+    const arriving =
+      to === "arrived" && isWaiting(order) && !data.rolls.some((r) => r.orderId === id);
+    if (arriving) setReceiving({ order, move: true });
+    else setPending({ order, to });
   };
+  const move = ({ order, to }: { order: Order; to: Stage }) => {
+    const moved = attempt((d) => moveOrder(d, order.id, to));
+    if (moved) toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.`);
+  };
+  const asked = useLast(pending);
+  const confirmMove = asked && (
+    <Confirm
+      open={!!pending}
+      onOpenChange={(next) => !next && setPending(null)}
+      title={`Chuyển trạng thái đơn ${asked.order.no}?`}
+      body={`${asked.order.customer}: từ “${stageLabel(asked.order.stage)}” sang “${stageLabel(asked.to)}”.`}
+      action="Chuyển"
+      cancel="Huỷ"
+      variant="default"
+      onConfirm={() => move(asked)}
+    />
+  );
+  const dialogs = (
+    <>
+      {confirmMove}
+      <ReceiveDialog target={receiving} onClose={() => setReceiving(null)} />
+    </>
+  );
 
   return (
     <>
@@ -109,11 +144,11 @@ export function OrdersView() {
         <Board
           orders={orders}
           onOpen={setOpenId}
-          onMove={move}
+          onMove={askMove}
           onAdd={(stage) => setTarget({ stage })}
         />
       ) : (
-        <OrderTable orders={orders} onOpen={setOpenId} onMove={move} />
+        <OrderTable orders={orders} onOpen={setOpenId} onMove={askMove} />
       )}
 
       <DetailDialog open={!!open} onClose={() => setOpenId(null)} className="sm:max-w-5xl">
@@ -121,12 +156,16 @@ export function OrdersView() {
           <OrderDetail
             key={detail.id}
             order={detail}
-            onMove={(stage) => move(detail.id, stage)}
+            onMove={(stage) => askMove(detail.id, stage)}
             onEdit={() => setTarget({ order: detail })}
+            onReceive={() => setReceiving({ order: detail, move: false })}
             onClose={() => setOpenId(null)}
           />
         )}
+        {/* Đang xem chi tiết thì hỏi ngay trong popup đó, để trả lời xong popup vẫn mở. */}
+        {open && dialogs}
       </DetailDialog>
+      {!open && dialogs}
       <OrderFormDialog target={target} onClose={() => setTarget(null)} />
     </>
   );

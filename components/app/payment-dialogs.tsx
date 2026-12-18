@@ -14,7 +14,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { createReceipt, createReturn } from "@/lib/actions";
 import { date, kg, kgNum, money, sumKg, today } from "@/lib/format";
-import { balanceOf, lineKg, METHOD_LABEL, returnedKeys, returnedKg } from "@/lib/queries";
+import { balanceOf, lineNet, METHOD_LABEL, netKg, returnedKeys, returnedKg } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Customer, Receipt } from "@/lib/types";
@@ -136,7 +136,9 @@ function ReturnForm({ customer, onDone }: Props) {
   const slip = slips.find((s) => s.id === slipId);
   const done = slip ? returnedKeys(data, slip.id) : new Set<string>();
   const value = (slip?.lines ?? []).reduce((sum, l, i) => {
-    const picked = l.rolls.filter((_, j) => keys.includes(`${i}-${j}`)).map((r) => r.kg);
+    const picked = l.rolls
+      .filter((_, j) => keys.includes(`${i}-${j}`))
+      .map((r) => netKg(r.kg, l.core));
     return sum + Math.round(sumKg(picked) * l.price);
   }, 0);
   const cut = Number(weight.replace(",", ".")) || 0;
@@ -216,6 +218,11 @@ function ReturnForm({ customer, onDone }: Props) {
                         }
                       />
                       {kgNum(r.kg)} kg{done.has(key) && " (đã trả)"}
+                      {l.core > 0 && !done.has(key) && (
+                        <span className="text-muted-foreground">
+                          tính {kgNum(netKg(r.kg, l.core))}
+                        </span>
+                      )}
                     </label>
                   );
                 })}
@@ -253,7 +260,7 @@ function ReturnForm({ customer, onDone }: Props) {
               </Field>
               <Field
                 label="Số ký cắt trả"
-                hint={`Còn ${kg(sumKg([lineKg(part), -returnedKg(data, slip.id, line)]))} chưa trả, giá ${money(part.price)}/kg. Phần cắt lỗi không nhập lại kho.`}
+                hint={`Còn ${kg(sumKg([lineNet(part), -returnedKg(data, slip.id, line)]))} chưa trả, giá ${money(part.price)}/kg. Phần cắt lỗi không nhập lại kho.`}
               >
                 {(id) => (
                   <TextInput

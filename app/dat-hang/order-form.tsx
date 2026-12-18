@@ -1,24 +1,30 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { cn } from "cn";
 import { PlusIcon, TrashIcon } from "lucide-react";
 import { Confirm, Field, MoneyInput, Picker, TextInput, useLast } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { money, today } from "@/lib/format";
+import { fold, kg, money, today } from "@/lib/format";
 import {
   createOrder,
+  lineStock,
+  orderCost,
+  orderProfit,
   orderTotal,
   parseQty,
+  PAYER_LABEL,
   qtyNum,
   STAGES,
   UNIT_LABEL,
   updateOrder,
 } from "@/lib/orders";
+import { balanceOf, METHOD_LABEL } from "@/lib/queries";
 import { deletePhotos, savePhotos } from "@/lib/photos";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { Order, OrderLine, Stage } from "@/lib/types";
+import type { Order, OrderLine, Payer, Receipt, Stage } from "@/lib/types";
 import { LabelPicker } from "./labels";
 import { PhotoPicker, type DraftPhoto } from "./photos";
 
@@ -34,13 +40,41 @@ const blankLine = (key: number, like?: Line): Line => ({
   qty: "",
   unit: like?.unit ?? "roll",
   price: like?.price ?? 0,
+  cost: like?.cost ?? 0,
   per: like?.per ?? "kg",
   actual: "",
 });
 
 const UNITS = (["roll", "kg", "m"] as const).map((value) => ({ value, label: UNIT_LABEL[value] }));
 const PERS = (["kg", "m"] as const).map((value) => ({ value, label: `/${value}` }));
+const PAYERS = (["shop", "customer"] as const).map((value) => ({ value, label: PAYER_LABEL[value] }));
+const METHODS = (["bank", "cash"] as const).map((value) => ({ value, label: METHOD_LABEL[value] }));
 const numberText = (n: number) => (n ? qtyNum(n) : "");
+
+/** Cho biết kho còn bao nhiêu cây của mã và màu đang gõ, để quyết định lấy sẵn hay đặt nhà cung cấp. */
+function StockHint({
+  line,
+  orderId,
+}: {
+  line: Pick<OrderLine, "product" | "color">;
+  orderId: number | null;
+}) {
+  const data = useData();
+  if (!line.product.trim()) return <span />;
+  const { product, color, rolls, kg: weight } = lineStock(data, line, orderId);
+  const text = !product
+    ? "Kho chưa có mã này"
+    : rolls.length
+      ? `Kho còn ${rolls.length} cây, ${kg(weight)}${line.color.trim() ? "" : " (mọi màu)"}`
+      : line.color.trim() && !color
+        ? "Kho chưa có màu này"
+        : "Kho đã hết";
+  return (
+    <span className={cn(rolls.length ? "font-medium text-primary" : "text-muted-foreground")}>
+      {text}
+    </span>
+  );
+}
 
 export function OrderFormDialog({
   target,
@@ -101,6 +135,10 @@ function OrderForm({
     date: order?.date ?? today(),
     stage: "stage" in target ? target.stage : target.order.stage,
     deposit: order?.deposit ?? 0,
+    depositMethod: (data.receipts.find((r) => r.orderId === order?.id)?.method ??
+      "bank") as Receipt["method"],
+    supplier: data.suppliers.find((s) => s.id === order?.supplierId)?.name ?? "",
+    payer: (order?.payer ?? "shop") as Payer,
     note: order?.note ?? "",
     labels: order?.labels ?? [],
     lines: order?.lines.length
@@ -124,16 +162,24 @@ function OrderForm({
     return () => onDirty(false);
   }, [form, initial, onDirty]);
 
-  const lines = form.lines.map(({ product, color, unit, price, per, qty, actual }): OrderLine => ({
+  const lines = form.lines.map(
+    ({ product, color, unit, price, cost, per, qty, actual }): OrderLine => ({
     product,
     color,
     unit,
     price,
+    cost,
     per,
     qty: parseQty(qty),
     actual: unit === per ? 0 : parseQty(actual),
-  }));
-  const total = orderTotal({ lines: lines.filter((l) => l.product || l.qty || l.price) });
+    }),
+  );
+  const filled = { lines: lines.filter((l) => l.product || l.qty || l.price) };
+  const total = orderTotal(filled);
+  const cost = orderCost(filled);
+  const profit = orderProfit(filled);
+  const customer = data.customers.find((c) => fold(c.name) === fold(form.customer.trim()));
+  const owed = customer ? balanceOf(data, customer) : 0;
 
   const submit = async () => {
     if (saving) return;
@@ -153,6 +199,9 @@ function OrderForm({
       date: form.date,
       stage: form.stage,
       deposit: form.deposit,
+      depositMethod: form.depositMethod,
+      supplier: form.supplier,
+      payer: form.payer,
       note: form.note,
       labels: form.labels,
       lines,
@@ -192,7 +241,17 @@ function OrderForm({
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-            <Field label="Khách hàng">
+            <Field
+              label="Khách hàng"
+              hint={
+                form.customer.trim() &&
+                (!customer
+                  ? "Khách mới, sẽ thêm vào danh sách khi lưu đơn"
+                  : owed < 0
+                    ? `Trả trước ${money(-owed)}`
+                    : `Đang nợ ${money(owed)}`)
+              }
+            >
               {(id) => (
                 <TextInput
                   id={id}
@@ -266,7 +325,7 @@ function OrderForm({
                     />
                     <MoneyInput
                       aria-label={`Đơn giá, ${name}`}
-                      placeholder="Đơn giá"
+                      placeholder="Giá bán"
                       value={l.price}
                       onChange={(price) => setLine(l.key, { price })}
                     />
@@ -276,6 +335,17 @@ function OrderForm({
                       options={PERS}
                       onChange={(per) => setLine(l.key, { per })}
                     />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <StockHint line={l} orderId={order?.id ?? null} />
+                    <label className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                      Giá nhập
+                      <MoneyInput
+                        className="w-28 text-foreground"
+                        value={l.cost}
+                        onChange={(cost) => setLine(l.key, { cost })}
+                      />
+                    </label>
                   </div>
                   {l.unit !== l.per && (
                     <label className="flex items-center justify-between gap-3 text-muted-foreground">
@@ -309,12 +379,55 @@ function OrderForm({
             </Button>
           </fieldset>
 
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field
+              label="Nhà cung cấp"
+              hint={!form.supplier.trim() && "Để trống nếu lấy hàng có sẵn trong kho"}
+            >
+              {(id) => (
+                <TextInput
+                  id={id}
+                  list={`${listId}-ncc`}
+                  value={form.supplier}
+                  onChange={(e) => set({ supplier: e.target.value })}
+                />
+              )}
+            </Field>
+            {form.supplier.trim() && (
+              <Field label="Tiền vải trả nhà cung cấp">
+                {(id) => (
+                  <Picker
+                    id={id}
+                    value={form.payer}
+                    options={PAYERS}
+                    onChange={(payer) => set({ payer })}
+                  />
+                )}
+              </Field>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Tiền cọc (đ)" hint={form.deposit === 0 && "Để trống nếu không cọc"}>
+            <Field
+              label="Tiền cọc (đ)"
+              hint={form.deposit === 0 ? "Để trống nếu không cọc" : "Ghi vào công nợ của khách"}
+            >
               {(id) => (
                 <MoneyInput id={id} value={form.deposit} onChange={(deposit) => set({ deposit })} />
               )}
             </Field>
+            {form.deposit > 0 && (
+              <Field label="Khách cọc bằng">
+                {(id) => (
+                  <Picker
+                    id={id}
+                    value={form.depositMethod}
+                    options={METHODS}
+                    onChange={(depositMethod) => set({ depositMethod })}
+                  />
+                )}
+              </Field>
+            )}
             <Field label="Trạng thái">
               {(id) => (
                 <Picker
@@ -347,6 +460,12 @@ function OrderForm({
               Tổng <b>{money(total)}</b>
             </>
           )}
+          {!!cost && (
+            <span className="block text-muted-foreground">
+              Tiền vải nhập {money(cost)}
+              {profit !== null && `, lãi tạm tính ${money(profit)}`}
+            </span>
+          )}
         </p>
         <Button type="submit" className="h-10 px-4" disabled={saving}>
           {order ? "Lưu thay đổi" : "Lưu đơn"}
@@ -355,6 +474,11 @@ function OrderForm({
       <datalist id={`${listId}-khach`}>
         {data.customers.map((c) => (
           <option key={c.id} value={c.name} />
+        ))}
+      </datalist>
+      <datalist id={`${listId}-ncc`}>
+        {data.suppliers.map((s) => (
+          <option key={s.id} value={s.name} />
         ))}
       </datalist>
       <datalist id={`${listId}-hang`}>

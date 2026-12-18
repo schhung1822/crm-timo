@@ -235,7 +235,8 @@ function ProductDetail({ stock }: { stock: ProductStock }) {
             Nhập thêm mã này
           </Link>
           <p className="text-muted-foreground">
-            Bấm vào một cây để sửa số ký sau khi cân lại, hoặc xoá cây nhập nhầm.
+            Bấm vào một cây để sửa số ký sau khi cân lại, hoặc xoá cây nhập nhầm. Cây viền vàng đang
+            giữ cho một đơn đặt hàng.
           </p>
         </div>
         <div className="flex flex-col divide-y px-4 pb-6">
@@ -249,6 +250,11 @@ function ProductDetail({ stock }: { stock: ProductStock }) {
                 )}
                 <span className="ml-auto text-right font-normal text-muted-foreground">
                   còn {c.rolls.length} cây, {kg(c.kg)}
+                  {c.rolls.some((r) => r.orderId !== null) && (
+                    <span className="block">
+                      giữ cho đơn {c.rolls.filter((r) => r.orderId !== null).length} cây
+                    </span>
+                  )}
                   {c.sold > 0 && <span className="block">đã xuất {c.sold} cây</span>}
                 </span>
               </h3>
@@ -259,11 +265,18 @@ function ProductDetail({ stock }: { stock: ProductStock }) {
                     type="button"
                     onClick={() => setRoll(r)}
                     aria-label={`Sửa cây ${kgNum(r.kg)} kg`}
-                    className="rounded-md border px-2 py-1.5 text-left outline-none hover:border-ring hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                    className={cn(
+                      "rounded-md border px-2 py-1.5 text-left outline-none hover:border-ring hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                      r.orderId !== null && "border-gold bg-gold/15",
+                    )}
                   >
                     <span className="block font-semibold">{kgNum(r.kg)}</span>
                     <span className="block truncate text-xs text-muted-foreground">
-                      {r.lot ? `Mẻ ${r.lot}` : date(r.date)}
+                      {r.orderId !== null
+                        ? `Giữ ${data.orders.find((o) => o.id === r.orderId)?.no ?? "cho đơn"}`
+                        : r.lot
+                          ? `Mẻ ${r.lot}`
+                          : date(r.date)}
                     </span>
                   </button>
                 ))}
