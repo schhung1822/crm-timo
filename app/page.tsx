@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { StockView } from "./view";
+import { TodayView } from "./view";
 
-export const metadata: Metadata = { title: { absolute: "Tồn kho · CRM TIMO" } };
+export const metadata: Metadata = { title: { absolute: "Việc hôm nay · CRM TIMO" } };
 
 export default function Page() {
-  return <StockView />;
+  return <TodayView />;
 }

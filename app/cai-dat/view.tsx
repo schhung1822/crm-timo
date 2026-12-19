@@ -6,6 +6,7 @@ import { Confirm, Field, PageTitle, TextInput } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { today } from "@/lib/format";
+import { exportFiles, importFiles, keepOnlyFiles } from "@/lib/files";
 import { exportPhotos, importPhotos, keepOnlyPhotos } from "@/lib/photos";
 import { emptyData, sampleData } from "@/lib/sample";
 import { attempt, isData, replaceData, upgrade, useData } from "@/lib/store";
@@ -18,8 +19,9 @@ type Pending = {
   action: string;
   done: string;
   next: () => Data;
-  /** Ảnh phiếu đi kèm bản sao lưu */
+  /** Ảnh phiếu và tệp tài liệu đi kèm bản sao lưu */
   photos?: unknown;
+  files?: unknown;
 };
 
 export function SettingsView() {
@@ -35,14 +37,15 @@ export function SettingsView() {
   };
 
   const download = async () => {
-    let photos;
+    let photos, files;
     try {
       photos = await exportPhotos();
+      files = await exportFiles();
     } catch {
-      return toast("Không đọc được ảnh phiếu nên chưa tạo được bản sao lưu.", "error");
+      return toast("Không đọc được ảnh phiếu hoặc tài liệu nên chưa tạo được bản sao lưu.", "error");
     }
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify({ ...data, photos })], { type: "application/json" }),
+      new Blob([JSON.stringify({ ...data, photos, files })], { type: "application/json" }),
     );
     const a = document.createElement("a");
     a.href = url;
@@ -59,8 +62,8 @@ export function SettingsView() {
       // Không phải JSON: rơi xuống câu báo lỗi bên dưới.
     }
     if (!isData(parsed)) return toast("Tệp này không phải bản sao lưu của CRM TIMO.", "error");
-    // Tách ảnh ra để không ghi vào sổ.
-    const { photos, ...book } = parsed as Data & { photos?: unknown };
+    // Tách ảnh và tệp ra để không ghi vào sổ.
+    const { photos, files, ...book } = parsed as Data & { photos?: unknown; files?: unknown };
     const next = upgrade(book);
     ask({
       title: "Thay toàn bộ sổ hiện tại?",
@@ -69,21 +72,24 @@ export function SettingsView() {
       done: "Đã khôi phục bản sao lưu.",
       next: () => next,
       photos,
+      files,
     });
   };
 
-  const apply = async ({ next: make, photos, done }: Pending) => {
+  const apply = async ({ next: make, photos, files, done }: Pending) => {
     try {
       await importPhotos(photos);
+      await importFiles(files);
     } catch {
-      return toast("Không ghi được ảnh phiếu nên sổ giữ nguyên.", "error");
+      return toast("Không ghi được ảnh phiếu hoặc tài liệu nên sổ giữ nguyên.", "error");
     }
     const next = make();
     replaceData(next);
     setForm(next.settings);
     toast(done);
-    // Dọn ảnh cũ không xong cũng không ảnh hưởng sổ mới.
+    // Dọn ảnh và tệp cũ không xong cũng không ảnh hưởng sổ mới.
     await keepOnlyPhotos(next.orders.flatMap((o) => o.photos)).catch(() => {});
+    await keepOnlyFiles(next.docs.map((x) => x.fileId)).catch(() => {});
   };
 
   return (
@@ -236,7 +242,7 @@ export function SettingsView() {
                 onClick={() =>
                   ask({
                     title: "Xoá hết và bắt đầu sổ mới?",
-                    body: "Toàn bộ hàng, khách, phiếu, đơn đặt hàng kèm ảnh và công nợ sẽ mất. Thông tin cơ sở được giữ lại.",
+                    body: "Toàn bộ hàng, khách, phiếu, đơn đặt hàng kèm ảnh, tài liệu và công nợ sẽ mất. Thông tin cơ sở được giữ lại.",
                     action: "Xoá hết",
                     done: "Đã tạo sổ mới.",
                     next: () => ({ ...emptyData(), settings: data.settings }),

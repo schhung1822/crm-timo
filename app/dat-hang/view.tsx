@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter, useSearchParams } from "next/navigation";
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
 import { KanbanIcon, PlusIcon, TableIcon } from "lucide-react";
@@ -34,9 +35,22 @@ export function OrdersView() {
   const [target, setTarget] = useState<FormTarget | null>(null);
   const [pending, setPending] = useState<{ order: Order; to: Stage } | null>(null);
   const [receiving, setReceiving] = useState<ReceiveTarget | null>(null);
+  // Mở từ màn hình "Hôm nay": bật sẵn chi tiết đúng đơn đó.
+  const router = useRouter();
+  const fromLink = useSearchParams().get("don");
+  const [applied, setApplied] = useState<string | null>(null);
+  if (fromLink !== applied) {
+    setApplied(fromLink);
+    if (fromLink) setOpenId(Number(fromLink));
+  }
+  const closeDetail = () => {
+    setOpenId(null);
+    if (fromLink) router.replace("/dat-hang");
+  };
   // Next giữ lại trang cũ khi chuyển trang, nên tự đóng popup lúc rời đi.
   useLayoutEffect(
     () => () => {
+      setApplied(null);
       setOpenId(null);
       setTarget(null);
       setPending(null);
@@ -151,7 +165,7 @@ export function OrdersView() {
         <OrderTable orders={orders} onOpen={setOpenId} onMove={askMove} />
       )}
 
-      <DetailDialog open={!!open} onClose={() => setOpenId(null)} className="sm:max-w-5xl">
+      <DetailDialog open={!!open} onClose={closeDetail} className="sm:max-w-5xl">
         {detail && (
           <OrderDetail
             key={detail.id}
@@ -159,7 +173,7 @@ export function OrdersView() {
             onMove={(stage) => askMove(detail.id, stage)}
             onEdit={() => setTarget({ order: detail })}
             onReceive={() => setReceiving({ order: detail, move: false })}
-            onClose={() => setOpenId(null)}
+            onClose={closeDetail}
           />
         )}
         {/* Đang xem chi tiết thì hỏi ngay trong popup đó, để trả lời xong popup vẫn mở. */}

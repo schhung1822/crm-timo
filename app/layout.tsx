@@ -12,12 +12,15 @@ const plex = IBM_Plex_Sans({
 export const metadata: Metadata = {
   title: { default: "CRM TIMO", template: "%s · CRM TIMO" },
   description: "Quản lý kho vải theo từng cây: nhập, xuất, công nợ và khách hàng.",
+  // iPhone mở toàn màn hình khi thêm vào màn hình chính.
+  appleWebApp: { capable: true, title: "CRM TIMO", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: "#33367b",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

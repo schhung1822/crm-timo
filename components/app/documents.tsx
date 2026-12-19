@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { PrinterIcon } from "lucide-react";
+import { DownloadIcon, PrinterIcon, SendIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,9 +20,12 @@ import {
   slipRolls,
   type DocKind,
 } from "@/lib/queries";
+import { downloadFile, shareFile, ZALO } from "@/lib/share";
+import { documentImage, type DocImage } from "@/lib/slip-image";
 import { useData } from "@/lib/store";
 import type { Data, Slip } from "@/lib/types";
 import { useLast } from "./bits";
+import { useImageFile } from "./use-image-file";
 
 export type DocRef = { kind: DocKind; id: number } | { kind: "draft"; slip: Slip };
 
@@ -57,6 +60,17 @@ function Preview({ doc }: { doc: DocRef }) {
   const [hide, setHide] = useState(false);
   const paper = <Paper data={data} doc={doc} hide={hide} />;
   const isSlip = doc.kind === "slip" || doc.kind === "draft";
+  const info = docInfo(data, doc);
+  const no = info?.record.no ?? "";
+  const image = useImageFile(
+    `${no || "phieu"}.png`,
+    `${doc.kind}-${no}-${info?.delta}-${info?.after}-${hide}`,
+    async () => {
+      if (!info) throw new Error("Không có phiếu");
+      const source = { kind: doc.kind, record: info.record } as DocImage;
+      return documentImage(data, source, info.customer, info, isSlip && hide);
+    },
+  );
 
   return (
     <>
@@ -73,10 +87,26 @@ function Preview({ doc }: { doc: DocRef }) {
         ) : (
           <span />
         )}
-        <Button size="lg" onClick={() => window.print()}>
-          <PrinterIcon />
-          In phiếu
-        </Button>
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
+          <Button
+            variant="ghost"
+            size="lg"
+            disabled={!image}
+            aria-label="Tải ảnh phiếu"
+            onClick={() => image && downloadFile(image, image.name)}
+          >
+            <DownloadIcon />
+            <span className="max-sm:sr-only">Tải ảnh</span>
+          </Button>
+          <Button variant="outline" size="lg" onClick={() => window.print()}>
+            <PrinterIcon />
+            In phiếu
+          </Button>
+          <Button size="lg" disabled={!image} onClick={() => image && void shareFile(image, ZALO)}>
+            <SendIcon />
+            Gửi Zalo
+          </Button>
+        </div>
       </div>
       {createPortal(<div className="print-root">{paper}</div>, document.body)}
     </>
@@ -85,7 +115,8 @@ function Preview({ doc }: { doc: DocRef }) {
 
 const cell = "border-b border-neutral-300 py-1.5 align-top";
 
-function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) {
+/** Chứng từ, khách và số nợ trước/sau, dùng chung cho bản in và ảnh gửi khách. */
+function docInfo(data: Data, doc: DocRef) {
   const record =
     doc.kind === "draft"
       ? doc.slip
@@ -96,14 +127,20 @@ function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) 
           : data.returns.find((x) => x.id === doc.id);
   const customer = data.customers.find((c) => c.id === record?.customerId);
   if (!record || !customer) return null;
-
-  const { shopName, phone, address } = data.settings;
   const entry =
     doc.kind === "draft"
       ? undefined
       : ledger(data, customer).find((e) => e.kind === doc.kind && e.id === doc.id);
   const delta = entry?.delta ?? (doc.kind === "draft" ? doc.slip.total : 0);
   const after = entry?.balance ?? balanceOf(data, customer) + delta;
+  return { record, customer, delta, after };
+}
+
+function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) {
+  const info = docInfo(data, doc);
+  if (!info) return null;
+  const { record, customer, delta, after } = info;
+  const { shopName, phone, address } = data.settings;
 
   return (
     <article className="flex flex-col gap-4 text-[13px] leading-snug text-black">

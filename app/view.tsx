@@ -1,366 +1,210 @@
 "use client";
 
 import Link from "next/link";
-import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { PackagePlusIcon } from "lucide-react";
-import {
-  Confirm,
-  DetailDialog,
-  useLast,
-  Empty,
-  Field,
-  Figures,
-  goldButton,
-  LevelBadge,
-  PageTitle,
-  SearchInput,
-  Swatch,
-  TextInput,
-} from "@/components/app/bits";
-import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { deleteRoll, updateRoll } from "@/lib/actions";
-import { date, kg, kgNum, matches, num, sumKg } from "@/lib/format";
-import { levelOf, stockOf, type Level, type ProductStock } from "@/lib/queries";
-import { attempt, useData } from "@/lib/store";
-import { toast } from "@/lib/toast";
-import type { Roll } from "@/lib/types";
+import { ChevronRightIcon } from "lucide-react";
+import { CustomerDialog, useCustomerDialog } from "@/components/app/customer-dialog";
+import { PageTitle, Swatch } from "@/components/app/bits";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { date, money, num, today } from "@/lib/format";
+import { heldRolls, isWaiting, movedAt, orderReady, stageLabel } from "@/lib/orders";
+import { canTake, daysSince, LATE_DAYS, lateCustomers } from "@/lib/queries";
+import { useData } from "@/lib/store";
 
-const FILTERS: { value: Level | "all"; label: string }[] = [
-  { value: "all", label: "Tất cả" },
-  { value: "ok", label: "Còn hàng" },
-  { value: "low", label: "Sắp hết" },
-  { value: "out", label: "Hết hàng" },
-];
+/** Đơn đứng yên từ ngần này ngày thì nhắc hối nhà cung cấp. */
+const STUCK_DAYS = 3;
+/** Số dòng hiện ở mỗi mục. */
+const TOP = 4;
 
-export function StockView() {
+const row =
+  "flex w-full items-center gap-3 px-4 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted";
+
+export function TodayView() {
   const data = useData();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Level | "all">("all");
-  const [openId, setOpenId] = useState<number | null>(null);
-  const shownId = useLast(openId);
-  useLayoutEffect(() => () => setOpenId(null), []);
+  const customer = useCustomerDialog();
 
-  const stocks = data.products.map((p) => stockOf(data, p));
-  const shown = stocks.filter(
-    (s) =>
-      (filter === "all" || s.level === filter) &&
-      matches(
-        query,
-        s.product.code,
-        s.product.fabric,
-        ...s.product.colors.map((c) => c.name),
-        ...s.colors.flatMap((c) => c.rolls.map((r) => r.lot)),
-      ),
-  );
-  const detail = stocks.find((s) => s.product.id === shownId);
+  const open = data.orders.filter((o) => o.stage !== "done");
+  // Hàng đã nằm trong kho (giữ riêng cho đơn, hoặc kho có sẵn) hoặc đã về mà chưa nhập.
+  const toShip = open
+    .map((order) => ({
+      order,
+      held: heldRolls(data, order.id).length,
+      ready: orderReady(data, order),
+    }))
+    .filter((x) => x.held > 0 || x.ready || x.order.stage === "arrived");
+  const shipping = new Set(toShip.map((x) => x.order.id));
+  const stuck = open
+    .filter((o) => isWaiting(o) && !shipping.has(o.id))
+    .map((order) => ({ order, days: daysSince((movedAt(order) || order.date).slice(0, 10)) }))
+    .filter((x) => x.days >= STUCK_DAYS)
+    .sort((a, b) => b.days - a.days);
+  const late = lateCustomers(data);
+  const low = data.products
+    .flatMap((p) =>
+      p.colors.map((c) => ({
+        key: `${p.id}-${c.name}`,
+        product: `${p.code} ${p.fabric}`,
+        color: c.name,
+        hex: c.hex,
+        left: data.rolls.filter((r) => r.productId === p.id && r.color === c.name && canTake(r))
+          .length,
+      })),
+    )
+    .filter((x) => x.left <= data.settings.lowRolls)
+    .sort((a, b) => a.left - b.left || a.product.localeCompare(b.product, "vi"));
 
   return (
     <>
-      <PageTitle title="Tồn kho">
-        <Link href="/nhap-kho" className={cn(buttonVariants(), goldButton, "h-10")}>
-          <PackagePlusIcon />
-          Nhập hàng
-        </Link>
-      </PageTitle>
+      <PageTitle title="Việc hôm nay" />
+      <p className="mb-3 font-semibold">Việc cần làm, {date(today())}</p>
 
-      <Figures
-        className="mb-5"
-        items={[
-          { label: "Cây trong kho", value: num(stocks.reduce((n, s) => n + s.rolls, 0)) },
-          { label: "Tổng ký", value: kg(sumKg(stocks.map((s) => s.kg))) },
-          { label: "Cây đã xuất", value: num(stocks.reduce((n, s) => n + s.sold, 0)) },
-          {
-            label: "Mã hàng",
-            value: num(stocks.length),
-            note: `${stocks.reduce((n, s) => n + s.colors.length, 0)} màu`,
-          },
-        ]}
-      />
+      <div className="grid items-start gap-3 lg:grid-cols-2">
+        <Todo
+          title="Hàng đã về, chờ xuất"
+          count={toShip.length}
+          empty="Không có đơn nào chờ xuất."
+          more="/dat-hang"
+        >
+          {toShip.slice(0, TOP).map(({ order, held, ready }) => {
+            const canShip = held > 0 || ready;
+            return (
+              <li key={order.id}>
+                <Link
+                  href={canShip ? `/xuat-kho?don=${order.id}` : `/dat-hang?don=${order.id}`}
+                  className={row}
+                >
+                  <Line
+                    name={order.customer}
+                    note={`${order.no}, ${held ? `${num(held)} cây đang giữ` : ready ? "kho có sẵn" : "chưa nhập kho"}`}
+                  />
+                  <span className="shrink-0 rounded-md bg-gold px-2.5 py-1 text-xs font-semibold text-navy">
+                    {canShip ? "Xuất kho" : "Kiểm hàng"}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </Todo>
 
-      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <SearchInput
-          label="Tìm mã, tên vải, màu, mẻ nhuộm"
-          value={query}
-          onChange={setQuery}
-          className="w-full lg:max-w-sm"
-        />
-        <Tabs value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
-          <TabsList className="w-full group-data-horizontal/tabs:h-10 lg:w-fit">
-            {FILTERS.map((f) => (
-              <TabsTrigger
-                key={f.value}
-                value={f.value}
-                className="gap-1 px-1 text-xs sm:px-3 sm:text-sm"
-              >
-                {f.label}
-                <span className="text-muted-foreground">
-                  {f.value === "all"
-                    ? stocks.length
-                    : stocks.filter((s) => s.level === f.value).length}
+        <Todo
+          title="Đơn cần hối hàng"
+          count={stuck.length}
+          empty={`Không đơn nào đứng yên quá ${STUCK_DAYS} ngày.`}
+          more="/dat-hang"
+        >
+          {stuck.slice(0, TOP).map(({ order, days }) => (
+            <li key={order.id}>
+              <Link href={`/dat-hang?don=${order.id}`} className={row}>
+                <Line name={order.customer} note={`${order.no}, ${stageLabel(order.stage)}`} />
+                <span className={cn("shrink-0 font-medium", days >= 5 && "text-destructive")}>
+                  {days} ngày
                 </span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      </div>
-
-      {shown.length === 0 ? (
-        <Empty>
-          {stocks.length === 0
-            ? "Kho đang trống. Vào Nhập kho để ghi lô vải đầu tiên."
-            : "Không có mã hàng nào khớp. Thử từ khoá ngắn hơn hoặc chọn Tất cả."}
-        </Empty>
-      ) : (
-        <ul className="divide-y overflow-hidden rounded-xl border bg-card">
-          <li
-            aria-hidden
-            className={cn(
-              columns,
-              "hidden bg-secondary py-2.5 text-sm font-medium text-secondary-foreground lg:grid",
-            )}
-          >
-            <span>Mã hàng</span>
-            <span>Khổ</span>
-            <span>Màu và số cây còn</span>
-            <span className="text-right">Đã xuất</span>
-            <span className="text-right">Còn trong kho</span>
-          </li>
-          {shown.map((s) => (
-            <li key={s.product.id}>
-              <StockRow stock={s} onOpen={() => setOpenId(s.product.id)} />
+                <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+              </Link>
             </li>
           ))}
-        </ul>
-      )}
+        </Todo>
 
-      <DetailDialog open={openId !== null} onClose={() => setOpenId(null)} className="sm:max-w-4xl">
-        {detail && <ProductDetail key={detail.product.id} stock={detail} />}
-      </DetailDialog>
-    </>
-  );
-}
-
-const columns =
-  "grid items-center gap-x-6 gap-y-3 px-4 lg:grid-cols-[17rem_6rem_minmax(0,1fr)_6rem_9rem]";
-
-function StockRow({ stock, onOpen }: { stock: ProductStock; onOpen: () => void }) {
-  const { product, colors, rolls, sold, level } = stock;
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className={cn(
-        columns,
-        "w-full grid-cols-[1fr_auto] py-4 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted",
-      )}
-    >
-      <span className="min-w-0">
-        <span className="flex items-center gap-2">
-          <span className="font-semibold">{product.code}</span>
-          {level !== "ok" && <LevelBadge level={level} />}
-        </span>
-        <span className="block truncate text-sm text-muted-foreground">
-          {product.fabric}
-          {product.width && <span className="lg:hidden">, khổ {product.width}</span>}
-        </span>
-      </span>
-      <span className="hidden text-sm lg:block">{product.width}</span>
-      <span className="text-right lg:order-last">
-        <span className="block font-semibold">{kg(stock.kg)}</span>
-        <span className="block text-sm text-muted-foreground">
-          {rolls} cây<span className="lg:hidden">, đã xuất {sold}</span>
-        </span>
-      </span>
-      <span className="hidden text-right text-sm lg:order-3 lg:block">{sold} cây</span>
-      <span className="col-span-2 flex flex-wrap gap-x-4 gap-y-1.5 text-sm lg:col-span-1">
-        {colors.map((c) => (
-          <span
-            key={c.name}
-            className={cn(
-              "flex items-center gap-1.5",
-              c.rolls.length === 0 && "text-muted-foreground",
-            )}
-          >
-            <Swatch hex={c.hex} />
-            {c.name}
-            <span className="font-medium">{c.rolls.length}</span>
-          </span>
-        ))}
-      </span>
-    </button>
-  );
-}
-
-function ProductDetail({ stock }: { stock: ProductStock }) {
-  const [roll, setRoll] = useState<Roll | null>(null);
-  const shownRoll = useLast(roll);
-  const data = useData();
-  const { product } = stock;
-  return (
-    <>
-      <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
-        <DialogTitle className="text-lg font-semibold">
-          {product.code} {product.fabric}
-        </DialogTitle>
-        <DialogDescription>
-          {product.width && `Khổ ${product.width}, `}
-          {stock.colors.length} màu
-        </DialogDescription>
-      </DialogHeader>
-      <div className="min-h-0 overflow-y-auto">
-        <div className="flex flex-col gap-4 px-4 pt-4">
-          <Figures
-            className="grid-cols-3 sm:grid-cols-3"
-            items={[
-              { label: "Cây còn", value: num(stock.rolls) },
-              { label: "Ký còn", value: kg(stock.kg) },
-              { label: "Cây đã xuất", value: num(stock.sold) },
-            ]}
-          />
-          <Link
-            href={`/nhap-kho?ma=${product.id}`}
-            className={cn(buttonVariants(), goldButton, "h-10 self-start")}
-          >
-            <PackagePlusIcon />
-            Nhập thêm mã này
-          </Link>
-          <p className="text-muted-foreground">
-            Bấm vào một cây để sửa số ký sau khi cân lại, hoặc xoá cây nhập nhầm. Cây viền vàng đang
-            giữ cho một đơn đặt hàng.
-          </p>
-        </div>
-        <div className="flex flex-col divide-y px-4 pb-6">
-          {stock.colors.map((c) => (
-            <section key={c.name} className="py-4">
-              <h3 className="mb-2.5 flex items-center gap-2 font-medium">
-                <Swatch hex={c.hex} className="size-5" />
-                {c.name}
-                {levelOf(data, c.rolls.length) !== "ok" && (
-                  <LevelBadge level={levelOf(data, c.rolls.length)} />
-                )}
-                <span className="ml-auto text-right font-normal text-muted-foreground">
-                  còn {c.rolls.length} cây, {kg(c.kg)}
-                  {c.rolls.some((r) => r.orderId !== null) && (
-                    <span className="block">
-                      giữ cho đơn {c.rolls.filter((r) => r.orderId !== null).length} cây
-                    </span>
-                  )}
-                  {c.sold > 0 && <span className="block">đã xuất {c.sold} cây</span>}
-                </span>
-              </h3>
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 md:grid-cols-7">
-                {c.rolls.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setRoll(r)}
-                    aria-label={`Sửa cây ${kgNum(r.kg)} kg`}
-                    className={cn(
-                      "rounded-md border px-2 py-1.5 text-left outline-none hover:border-ring hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
-                      r.orderId !== null && "border-gold bg-gold/15",
-                    )}
-                  >
-                    <span className="block font-semibold">{kgNum(r.kg)}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {r.orderId !== null
-                        ? `Giữ ${data.orders.find((o) => o.id === r.orderId)?.no ?? "cho đơn"}`
-                        : r.lot
-                          ? `Mẻ ${r.lot}`
-                          : date(r.date)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
+        <Todo
+          title={`Khách nợ quá ${LATE_DAYS} ngày`}
+          count={late.length}
+          empty="Không khách nào nợ quá hạn."
+          more="/cong-no"
+        >
+          {late.slice(0, TOP).map(({ customer: c, balance, since }) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => customer.open(c.id)} className={row}>
+                <Line
+                  name={c.name}
+                  note={since ? `nợ ${daysSince(since)} ngày` : "nợ từ đầu kỳ"}
+                />
+                <span className="shrink-0 font-medium">{money(balance)}</span>
+                <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            </li>
           ))}
-        </div>
+        </Todo>
+
+        <Todo
+          title="Vải sắp hết"
+          count={low.length}
+          empty="Màu nào cũng còn đủ."
+          more="/ton-kho"
+        >
+          {low.slice(0, TOP).map((x) => (
+            <li key={x.key}>
+              <Link href="/ton-kho" className={row}>
+                <Swatch hex={x.hex} />
+                <Line name={x.product} note={x.color} />
+                <span className={cn("shrink-0 font-medium", x.left === 0 && "text-destructive")}>
+                  {x.left ? `còn ${num(x.left)} cây` : "hết hàng"}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </Todo>
       </div>
-      <Dialog open={!!roll} onOpenChange={(o) => !o && setRoll(null)}>
-        <DialogContent>
-          {shownRoll && (
-            <RollForm key={shownRoll.id} roll={shownRoll} close={() => setRoll(null)} />
-          )}
-        </DialogContent>
-      </Dialog>
+
+      <CustomerDialog id={customer.id} onClose={customer.close} />
     </>
   );
 }
 
-function RollForm({ roll, close }: { roll: Roll; close: () => void }) {
-  const [weight, setWeight] = useState(String(roll.kg).replace(".", ","));
-  const [lot, setLot] = useState(roll.lot);
-  const [confirm, setConfirm] = useState(false);
+function Line({ name, note }: { name: string; note: string }) {
   return (
-    <>
-      <form
-        className="contents"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const ok = attempt((d) => {
-            updateRoll(d, roll.id, { kg: Number(weight.replace(",", ".")), lot });
-            return true;
-          });
-          if (!ok) return;
-          toast("Đã sửa cây vải.");
-          close();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>Sửa cây vải</DialogTitle>
-          <DialogDescription>
-            {roll.color}, nhập ngày {date(roll.date)}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Số ký">
-            {(id) => (
-              <TextInput
-                id={id}
-                inputMode="decimal"
-                value={weight}
-                onChange={(e) => setWeight(e.target.value)}
-              />
+    <span className="min-w-0 flex-1">
+      <span className="block truncate font-medium">{name}</span>
+      <span className="block truncate text-xs text-muted-foreground">{note}</span>
+    </span>
+  );
+}
+
+function Todo({
+  title,
+  count,
+  empty,
+  more,
+  children,
+}: {
+  title: string;
+  count: number;
+  empty: string;
+  /** Trang xem đầy đủ khi danh sách bị cắt bớt */
+  more: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Card size="sm" className="gap-2 pb-0">
+      <CardHeader>
+        <CardTitle className="flex items-center justify-between gap-3">
+          <span>{title}</span>
+          <span
+            className={cn(
+              "min-w-7 rounded-full px-2 py-0.5 text-center text-sm font-semibold",
+              count ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
             )}
-          </Field>
-          <Field label="Mẻ nhuộm">
-            {(id) => <TextInput id={id} value={lot} onChange={(e) => setLot(e.target.value)} />}
-          </Field>
-        </div>
-        <DialogFooter className="sm:justify-between">
-          <Button type="button" variant="destructive" size="lg" onClick={() => setConfirm(true)}>
-            Xoá cây
-          </Button>
-          <Button type="submit" size="lg">
-            Lưu
-          </Button>
-        </DialogFooter>
-      </form>
-      <Confirm
-        open={confirm}
-        onOpenChange={setConfirm}
-        title="Xoá cây này khỏi kho?"
-        body={`Cây ${roll.color} ${kgNum(roll.kg)} kg sẽ bị bỏ khỏi tồn kho. Chỉ dùng khi nhập nhầm.`}
-        action="Xoá cây"
-        onConfirm={() => {
-          const ok = attempt((d) => {
-            deleteRoll(d, roll.id);
-            return true;
-          });
-          if (!ok) return;
-          toast("Đã xoá cây vải.");
-          close();
-        }}
-      />
-    </>
+          >
+            {count}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="px-0 group-data-[size=sm]/card:px-0">
+        {count === 0 ? (
+          <p className="px-4 pb-4 text-muted-foreground">{empty}</p>
+        ) : (
+          <>
+            <ul className="divide-y border-t">{children}</ul>
+            {count > TOP && (
+              <Link
+                href={more}
+                className="block border-t py-2.5 text-center text-sm font-medium text-primary outline-none hover:bg-muted/60 focus-visible:bg-muted"
+              >
+                Xem thêm {count - TOP}
+              </Link>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }

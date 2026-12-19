@@ -1,4 +1,4 @@
-import { kg as kgText, sumKg } from "./format";
+import { kg as kgText, sumKg, today } from "./format";
 import type { Customer, Data, Product, Receipt, Return, Roll, Slip, SlipLine } from "./types";
 
 export type Level = "ok" | "low" | "out";
@@ -159,6 +159,27 @@ export function owedSince(d: Data, customer: Customer) {
     }
   }
   return debts[0]?.date ?? null;
+}
+
+export const daysSince = (iso: string) =>
+  Math.max(0, Math.round((Date.parse(today()) - Date.parse(iso)) / 86_400_000));
+
+/** Nợ lâu hơn ngần này ngày thì đưa vào danh sách nhắc. */
+export const LATE_DAYS = 30;
+
+/** Khách còn khoản nợ quá hạn, khoản cũ nhất đứng trước. */
+export function lateCustomers(d: Data) {
+  return d.customers
+    .map((customer) => ({
+      customer,
+      balance: balanceOf(d, customer),
+      since: owedSince(d, customer),
+    }))
+    .filter(
+      (r): r is typeof r & { since: string } =>
+        r.balance > 0 && r.since !== null && (r.since === "" || daysSince(r.since) > LATE_DAYS),
+    )
+    .sort((a, b) => a.since.localeCompare(b.since) || b.balance - a.balance);
 }
 
 /** Số ký của một dòng trong phiếu đã được trả, gồm cả nguyên cây lẫn ký lẻ. */

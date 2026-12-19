@@ -3,17 +3,30 @@
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
 import { Empty, PageTitle, Picker } from "@/components/app/bits";
-import { DocumentDialog, type DocRef } from "@/components/app/documents";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { date, kg, money, month, num, sumKg, today } from "@/lib/format";
-import { isWaiting, orderReady, orderTotal, stageLabel } from "@/lib/orders";
 import {
-  balanceOf,
+  BarList,
+  Figure,
+  Figures,
+  MoneyFigure,
+  MonthColumns,
+  MonthRibbon,
+  type DayPoint,
+  type MonthPoint,
+} from "@/components/app/charts";
+import { DocumentDialog, type DocRef } from "@/components/app/documents";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { compactMoney, date, kg, money, month, num, sumKg, today } from "@/lib/format";
+import { isWaiting, orderReady, orderTotal } from "@/lib/orders";
+import {
+  daysSince,
   KIND_LABEL,
+  LATE_DAYS,
+  lateCustomers,
   ledger,
   lineNet,
   lineTotal,
-  owedSince,
   slipNet,
   slipRolls,
   type DocKind,
@@ -32,20 +45,43 @@ function rank(rows: Row[]) {
   return [...map.values()].sort((a, b) => b.total - a.total);
 }
 
-const figures =
-  "grid grid-cols-[1fr_auto] items-baseline gap-y-2.5 [&_dd]:text-right [&_dd]:font-medium";
+/** Số dòng tối đa của mỗi danh sách so sánh. */
+const TOP = 5;
 
-/** Nợ lâu hơn ngần này ngày thì đưa vào danh sách nhắc. */
-const LATE_DAYS = 30;
+/** Số chứng từ hiện sẵn trước khi bấm xem tất cả. */
+const DOCS = 5;
 
-const daysSince = (iso: string) =>
-  Math.max(0, Math.round((Date.parse(today()) - Date.parse(iso)) / 86_400_000));
+/** Số tháng tối đa trên biểu đồ cột. */
+const SPAN = 6;
+
+/** Cộng `by` tháng vào chuỗi "YYYY-MM". */
+function addMonths(ym: string, by: number) {
+  const d = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + by, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+/** Từng ngày trong tháng, cộng dồn giá trị hàng xuất; tháng này thì dừng ở hôm nay. */
+function days(ym: string, slips: { date: string; total: number }[]): DayPoint[] {
+  const now = today();
+  const length = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate();
+  const last = ym === now.slice(0, 7) ? Number(now.slice(8, 10)) : length;
+  let total = 0;
+  return Array.from({ length: last }, (_, i) => {
+    const day = String(i + 1).padStart(2, "0");
+    const mine = slips.filter((s) => s.date === `${ym}-${day}`);
+    const sum = mine.reduce((n, s) => n + s.total, 0);
+    total += sum;
+    return { label: `${day}/${ym.slice(5, 7)}`, total, day: sum, count: mine.length };
+  });
+}
 
 export function ReportView() {
   const data = useData();
   const [ym, setYm] = useState(() => today().slice(0, 7));
   const [doc, setDoc] = useState<DocRef | null>(null);
   useLayoutEffect(() => () => setDoc(null), []);
+  // Tháng đang mở hết danh sách chứng từ; đổi tháng thì tự gọn lại.
+  const [openDocs, setOpenDocs] = useState<string | null>(null);
 
   const months = [
     ...new Set([
@@ -75,17 +111,40 @@ export function ReportView() {
   const waiting = data.orders
     .filter((o) => isWaiting(o) && !orderReady(data, o))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const late = data.customers
-    .map((customer) => ({
-      customer,
-      balance: balanceOf(data, customer),
-      since: owedSince(data, customer),
-    }))
-    .filter(
-      (r): r is typeof r & { since: string } =>
-        r.balance > 0 && r.since !== null && (r.since === "" || daysSince(r.since) > LATE_DAYS),
-    )
-    .sort((a, b) => a.since.localeCompare(b.since) || b.balance - a.balance);
+  const late = lateCustomers(data);
+
+  const lateTotal = late.reduce((n, r) => n + r.balance, 0);
+  const held = inStock.filter((r) => r.orderId !== null).length;
+  const stockByFabric = data.products
+    .map((p) => {
+      const rolls = inStock.filter((r) => r.productId === p.id);
+      return {
+        id: p.id,
+        name: `${p.code} ${p.fabric}`,
+        rolls: rolls.length,
+        kg: sumKg(rolls.map((r) => r.kg)),
+        value: rolls.reduce((n, r) => n + Math.round(r.kg * r.cost), 0),
+      };
+    })
+    .filter((x) => x.rolls > 0)
+    .sort((a, b) => b.value - a.value || b.kg - a.kg);
+
+  // Biểu đồ cột kết thúc ở tháng này, trừ khi đang xem tháng cũ hơn khoảng đó.
+  const current = today().slice(0, 7);
+  const lastMonth = ym < addMonths(current, 1 - SPAN) ? ym : current;
+  const trend: MonthPoint[] = Array.from({ length: SPAN }, (_, i) => {
+    const m = addMonths(lastMonth, i + 1 - SPAN);
+    return {
+      ym: m,
+      tick: `T${Number(m.slice(5, 7))}`,
+      label: month(m),
+      a: data.slips.filter((x) => x.date.startsWith(m)).reduce((n, x) => n + x.total, 0),
+      b: data.receipts.filter((x) => x.date.startsWith(m)).reduce((n, x) => n + x.amount, 0),
+    };
+  });
+
+  const first = trend.findIndex((p) => p.a || p.b || p.ym === ym);
+  const shown = trend.slice(Math.max(0, Math.min(first, SPAN - 3)));
 
   const docs = [
     ...slips.map((s) => ({ kind: "slip" as DocKind, ...s, delta: s.total })),
@@ -102,227 +161,207 @@ export function ReportView() {
     <>
       <PageTitle title="Báo cáo" />
 
-      <h2 className="mb-3 text-lg font-semibold">Hôm nay</h2>
-      <div className="grid items-start gap-5 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle>Tồn kho</CardTitle>
-          </CardHeader>
+      <h2 className="mb-2 font-semibold">Hôm nay</h2>
+      <div className="grid gap-3 lg:grid-cols-3">
+        <Figures className="grid-cols-2">
+          <MoneyFigure label="Giá trị tồn kho" value={stockValue} />
+          <Figure label="Cây trong kho" value={inStock.length} title={kg(sumKg(inStock.map((r) => r.kg)))} />
+          <Figure label="Đơn chờ hàng" value={waiting.length} />
+          <MoneyFigure label={`Nợ quá ${LATE_DAYS} ngày`} value={lateTotal} />
+        </Figures>
+        <Card size="sm" className="lg:col-span-2">
           <CardContent>
-            <dl className={figures}>
-              <dt>Số cây trong kho</dt>
-              <dd>{num(inStock.length)}</dd>
-              <dt>Tổng ký</dt>
-              <dd>{kg(sumKg(inStock.map((r) => r.kg)))}</dd>
-              <dt>Đang giữ cho đơn đặt hàng</dt>
-              <dd>{num(inStock.filter((r) => r.orderId !== null).length)} cây</dd>
-              <dt className="self-stretch border-t pt-3 font-semibold">Giá trị theo giá nhập</dt>
-              <dd className="self-stretch border-t pt-3 text-lg">{money(stockValue)}</dd>
-            </dl>
-            {uncosted > 0 && (
-              <p className="mt-3 text-muted-foreground">
-                {num(uncosted)} cây chưa ghi giá nhập nên chưa tính vào giá trị.
-              </p>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Đơn đang chờ hàng về</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {waiting.length === 0 ? (
-              <p className="text-muted-foreground">Không có đơn nào đang chờ hàng.</p>
-            ) : (
-              <>
-                <dl className={figures}>
-                  <dt>Số đơn</dt>
-                  <dd>{num(waiting.length)}</dd>
-                  <dt>Giá trị bán tạm tính</dt>
-                  <dd>{money(waiting.reduce((n, o) => n + (orderTotal(o) ?? 0), 0))}</dd>
-                </dl>
-                <ul className="mt-3 divide-y border-t">
-                  {waiting.slice(0, 6).map((o) => (
-                    <li key={o.id} className="flex justify-between gap-3 py-2">
-                      <span className="min-w-0">
-                        <span className="block truncate">{o.customer}</span>
-                        <span className="block text-muted-foreground">
-                          {o.no}, {stageLabel(o.stage)}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-right font-medium whitespace-nowrap">
-                        {daysSince(o.date)} ngày
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {waiting.length > 6 && (
-                  <p className="pt-2 text-muted-foreground">và {waiting.length - 6} đơn nữa</p>
+            <Tabs defaultValue="stock" className="gap-3">
+              <TabsList className="w-full group-data-horizontal/tabs:h-9">
+                <TabsTrigger value="stock">Tồn kho</TabsTrigger>
+                <TabsTrigger value="waiting">Đơn chờ ({waiting.length})</TabsTrigger>
+                <TabsTrigger value="late">Khách nợ ({late.length})</TabsTrigger>
+              </TabsList>
+              <TabsContent value="stock">
+                {stockByFabric.length === 0 ? (
+                  <p className="text-muted-foreground">Kho đang trống.</p>
+                ) : (
+                  <BarList
+                    rows={stockByFabric.slice(0, TOP).map((x) => ({
+                      key: x.id,
+                      name: x.name,
+                      value: x.value,
+                      text: compactMoney(x.value),
+                      note: `${num(x.rolls)} cây`,
+                    }))}
+                  />
                 )}
-              </>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Khách nợ quá {LATE_DAYS} ngày</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {late.length === 0 ? (
-              <p className="text-muted-foreground">Không khách nào nợ quá {LATE_DAYS} ngày.</p>
-            ) : (
-              <ul className="divide-y">
-                {late.map(({ customer, balance, since }) => (
-                  <li key={customer.id} className="flex justify-between gap-3 py-2">
-                    <span className="min-w-0">
-                      <span className="block truncate">{customer.name}</span>
-                      <span className="block text-muted-foreground">
-                        {since
-                          ? `nợ từ ${date(since)}, ${daysSince(since)} ngày`
-                          : "nợ từ đầu kỳ"}
-                      </span>
-                    </span>
-                    <span className="shrink-0 font-medium whitespace-nowrap">{money(balance)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {kg(sumKg(inStock.map((r) => r.kg)))}, giữ cho đơn {num(held)} cây
+                  {stockByFabric.length > TOP && `, còn ${stockByFabric.length - TOP} loại nữa`}
+                  {uncosted > 0 && `. ${num(uncosted)} cây chưa ghi giá nhập`}.
+                </p>
+              </TabsContent>
+              <TabsContent value="waiting">
+                {waiting.length === 0 ? (
+                  <p className="text-muted-foreground">Không có đơn nào đang chờ hàng.</p>
+                ) : (
+                  <>
+                    <BarList
+                      rows={waiting.slice(0, TOP).map((o) => ({
+                        key: o.id,
+                        name: o.customer,
+                        value: daysSince(o.date),
+                        text: `${daysSince(o.date)} ngày`,
+                        note: o.no,
+                      }))}
+                    />
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      Bán tạm tính {compactMoney(waiting.reduce((n, o) => n + (orderTotal(o) ?? 0), 0))}
+                      {waiting.length > TOP && `, còn ${waiting.length - TOP} đơn nữa`}.
+                    </p>
+                  </>
+                )}
+              </TabsContent>
+              <TabsContent value="late">
+                {late.length === 0 ? (
+                  <p className="text-muted-foreground">Không khách nào nợ quá {LATE_DAYS} ngày.</p>
+                ) : (
+                  <BarList
+                    rows={late.map(({ customer, balance, since }) => ({
+                      key: customer.id,
+                      name: customer.name,
+                      value: balance,
+                      text: money(balance),
+                      note: since ? `${daysSince(since)} ngày` : "đầu kỳ",
+                    }))}
+                  />
+                )}
+              </TabsContent>
+            </Tabs>
           </CardContent>
         </Card>
       </div>
 
-      <div className="mt-8 mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Theo tháng</h2>
+      <div className="mt-6 mb-2 flex items-center justify-between gap-3">
+        <h2 className="font-semibold">Theo tháng</h2>
         <Picker
           label="Tháng báo cáo"
           value={ym}
           onChange={setYm}
           options={months.map((m) => ({ value: m, label: month(m) }))}
-          className="w-44"
+          className="w-40"
         />
       </div>
 
-      <div className="grid items-start gap-5 lg:grid-cols-2 2xl:grid-cols-3">
-        <div className="contents 2xl:flex 2xl:flex-col 2xl:gap-5">
-          <Card>
-            <CardHeader>
-              <CardTitle>Dòng tiền</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className={figures}>
-                <dt>Giá trị hàng xuất</dt>
-                <dd>{money(sold)}</dd>
-                <dt>Đã thu</dt>
-                <dd>{money(-paid)}</dd>
-                <dt>Hàng trả, giảm trừ</dt>
-                <dd>{money(-back)}</dd>
-                <dt className="self-stretch border-t pt-3 font-semibold">Công nợ thay đổi</dt>
-                <dd className="self-stretch border-t pt-3 text-lg">{money(sold - paid - back)}</dd>
-              </dl>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>Sản lượng xuất</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className={figures}>
-                <dt>Số phiếu xuất</dt>
-                <dd>{slips.length}</dd>
-                <dt>Số cây</dt>
-                <dd>{slips.reduce((n, s) => n + slipRolls(s), 0)}</dd>
-                <dt>Tổng ký tính tiền</dt>
-                <dd>{kg(soldKg)}</dd>
-                <dt className="self-stretch border-t pt-3 font-semibold">Giá bình quân mỗi ký</dt>
-                <dd className="self-stretch border-t pt-3 text-lg">
-                  {money(soldKg ? Math.round(sold / soldKg) : 0)}
-                </dd>
-              </dl>
-            </CardContent>
-          </Card>
-        </div>
-        <Ranking
-          title="Khách mua nhiều"
-          rows={rank(
-            slips.map((s) => ({ name: nameOf(s.customerId), kg: slipNet(s), total: s.total })),
-          )}
-        />
-        <Ranking
-          title="Vải bán chạy"
-          rows={rank(
-            slips.flatMap((s) =>
-              s.lines.map((l) => ({ name: l.label, kg: lineNet(l), total: lineTotal(l) })),
-            ),
-          )}
-        />
+      <Figures className="grid-cols-2 lg:grid-cols-4">
+        <MoneyFigure label="Hàng xuất" value={sold} />
+        <MoneyFigure label="Đã thu" value={paid} />
+        <MoneyFigure label="Hàng trả, giảm trừ" value={back} />
+        <MoneyFigure label="Công nợ thay đổi" value={sold - paid - back} />
+        <p className="col-span-full bg-card px-3.5 py-2 text-xs text-muted-foreground">
+          {slips.length} phiếu, {slips.reduce((n, s) => n + slipRolls(s), 0)} cây, {kg(soldKg)}. Bình
+          quân {money(soldKg ? Math.round(sold / soldKg) : 0)}/kg.
+        </p>
+      </Figures>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <Card size="sm" className="lg:col-span-2">
+          <CardContent>
+            <Tabs defaultValue="months" className="gap-3">
+              <TabsList className="w-full group-data-horizontal/tabs:h-9">
+                <TabsTrigger value="months">Các tháng</TabsTrigger>
+                <TabsTrigger value="days">Từng ngày</TabsTrigger>
+              </TabsList>
+              <TabsContent value="months">
+                <MonthColumns points={shown} series={["Xuất", "Thu"]} selected={ym} onSelect={setYm} />
+              </TabsContent>
+              <TabsContent value="days">
+                <MonthRibbon key={ym} title="Hàng xuất cộng dồn" points={days(ym, slips)} />
+              </TabsContent>
+            </Tabs>
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardContent>
+            <Tabs defaultValue="customers" className="gap-3">
+              <TabsList className="w-full group-data-horizontal/tabs:h-9">
+                <TabsTrigger value="customers">Khách mua nhiều</TabsTrigger>
+                <TabsTrigger value="fabrics">Vải bán chạy</TabsTrigger>
+              </TabsList>
+              <TabsContent value="customers">
+                <Ranking
+                  rows={rank(
+                    slips.map((s) => ({ name: nameOf(s.customerId), kg: slipNet(s), total: s.total })),
+                  )}
+                />
+              </TabsContent>
+              <TabsContent value="fabrics">
+                <Ranking
+                  rows={rank(
+                    slips.flatMap((s) =>
+                      s.lines.map((l) => ({ name: l.label, kg: lineNet(l), total: lineTotal(l) })),
+                    ),
+                  )}
+                />
+              </TabsContent>
+            </Tabs>
+          </CardContent>
+        </Card>
       </div>
 
-      <h2 className="mt-8 mb-3 text-lg font-semibold">Chứng từ trong tháng</h2>
+      <h2 className="mt-6 mb-2 font-semibold">Chứng từ trong tháng</h2>
       {docs.length === 0 ? (
         <Empty>{month(ym)} chưa có chứng từ nào.</Empty>
       ) : (
-        <ul className="divide-y overflow-hidden rounded-xl border bg-card text-sm">
-          {docs.map((d) => (
-            <li key={d.id}>
-              <button
-                type="button"
-                onClick={() => setDoc({ kind: d.kind, id: d.id })}
-                className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 px-4 py-3 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_10rem]"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">{nameOf(d.customerId)}</span>
-                  <span className="block text-muted-foreground">
-                    {KIND_LABEL[d.kind]} {d.no}, {date(d.date)}
+        <div className="overflow-hidden rounded-xl border bg-card text-sm">
+          <ul className="divide-y">
+            {(openDocs === ym ? docs : docs.slice(0, DOCS)).map((d) => (
+              <li key={d.id}>
+                <button
+                  type="button"
+                  onClick={() => setDoc({ kind: d.kind, id: d.id })}
+                  className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3.5 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_10rem]"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{nameOf(d.customerId)}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {KIND_LABEL[d.kind]} {d.no}, {date(d.date)}
+                    </span>
                   </span>
-                </span>
-                <span className="text-muted-foreground max-lg:order-last max-lg:col-span-2">
-                  {details.get(d.id)}
-                </span>
-                <span className={cn("text-right font-medium", d.delta < 0 && "text-primary")}>
-                  {d.delta > 0 ? "+" : "−"}
-                  {money(Math.abs(d.delta))}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+                  <span className="truncate text-muted-foreground max-lg:hidden">{details.get(d.id)}</span>
+                  <span className={cn("text-right font-medium", d.delta < 0 && "text-primary")}>
+                    {d.delta > 0 ? "+" : "−"}
+                    {money(Math.abs(d.delta))}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {docs.length > DOCS && (
+            <Button
+              variant="ghost"
+              className="h-10 w-full rounded-none border-t"
+              onClick={() => setOpenDocs(openDocs === ym ? null : ym)}
+            >
+              {openDocs === ym ? "Thu gọn" : `Xem tất cả ${docs.length} chứng từ`}
+            </Button>
+          )}
+        </div>
       )}
       <DocumentDialog doc={doc} onClose={() => setDoc(null)} />
     </>
   );
 }
 
-function Ranking({ title, rows }: { title: string; rows: Row[] }) {
+function Ranking({ rows }: { rows: Row[] }) {
   const all = rows.reduce((n, r) => n + r.total, 0);
+  if (rows.length === 0)
+    return <p className="text-muted-foreground">Chưa có phiếu xuất trong tháng này.</p>;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        {rows.length === 0 ? (
-          <p className="text-muted-foreground">Chưa có phiếu xuất trong tháng này.</p>
-        ) : (
-          <table className="w-full">
-            <tbody className="divide-y">
-              {rows.slice(0, 8).map((r) => (
-                <tr key={r.name}>
-                  <td className="py-2 pr-3">
-                    {r.name}
-                    <span className="block text-muted-foreground">{kg(r.kg)}</span>
-                  </td>
-                  <td className="py-2 text-right text-muted-foreground">
-                    {Math.round((r.total / all) * 100)}%
-                  </td>
-                  <td className="py-2 pl-4 text-right font-medium whitespace-nowrap">
-                    {money(r.total)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </CardContent>
-    </Card>
+    <BarList
+      rows={rows.slice(0, TOP).map((r) => ({
+        key: r.name,
+        name: r.name,
+        value: r.total,
+        text: compactMoney(r.total),
+        note: `${Math.round((r.total / all) * 100)}%`,
+      }))}
+    />
   );
 }

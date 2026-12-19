@@ -2,12 +2,15 @@
 
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
+import { SendIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { deleteCustomer } from "@/lib/actions";
 import { date, kgNum, money, num } from "@/lib/format";
 import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
+import { shareFile, ZALO } from "@/lib/share";
+import { debtImage } from "@/lib/slip-image";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Customer } from "@/lib/types";
@@ -15,6 +18,7 @@ import { Confirm, DetailDialog, Empty, Figures, goldButton, useLast } from "./bi
 import { CustomerFormDialog } from "./customer-form";
 import { DocumentDialog, type DocRef } from "./documents";
 import { ReceiptDialog, ReturnDialog } from "./payment-dialogs";
+import { useImageFile } from "./use-image-file";
 
 /** Trạng thái mở hồ sơ khách; tự đóng khi chuyển trang vì Next giữ lại trang cũ. */
 export function useCustomerDialog() {
@@ -41,6 +45,11 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
   const [doc, setDoc] = useState<DocRef | null>(null);
   const { bought, paid, returned, balance, ...summary } = summaryOf(data, customer);
   const entries = summary.entries.toReversed();
+  const statement = useImageFile(
+    "cong-no.png",
+    `${customer.id}-${customer.name}-${entries.length}-${balance}`,
+    () => debtImage(data, customer),
+  );
   const slips = data.slips
     .filter((s) => s.customerId === customer.id)
     .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
@@ -67,7 +76,16 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
           <p className="text-muted-foreground">{balance < 0 ? "Khách trả trước" : "Đang nợ"}</p>
           <p className="text-2xl font-semibold">{money(Math.abs(balance))}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="lg"
+            variant="outline"
+            disabled={!statement}
+            onClick={() => statement && void shareFile(statement, ZALO)}
+          >
+            <SendIcon />
+            Gửi công nợ
+          </Button>
           <Button size="lg" variant="outline" onClick={() => setModal("return")}>
             Trả hàng
           </Button>

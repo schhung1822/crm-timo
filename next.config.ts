@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Huy hiệu của Next ở chế độ dev đè lên nút của ứng dụng khi đem đi demo.
+  devIndicators: false,
   experimental: {
     agentFeedback: true,
   },

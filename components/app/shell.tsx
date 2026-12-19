@@ -11,6 +11,8 @@ import {
   ClipboardListIcon,
   EllipsisIcon,
   FactoryIcon,
+  FolderIcon,
+  HouseIcon,
   LayersIcon,
   PackagePlusIcon,
   SettingsIcon,
@@ -24,18 +26,23 @@ import { useMaybeData } from "@/lib/store";
 import logo from "@/public/img/logo/timo-nen-vang.png";
 import { Toaster } from "./toaster";
 
-type NavItem = { href: string; label: string; short?: string; icon: LucideIcon };
+type NavItem = { href: string; label: string; icon: LucideIcon };
 
+const IMPORT: NavItem = { href: "/nhap-kho", label: "Nhập kho", icon: PackagePlusIcon };
 const DAILY: NavItem[] = [
+  { href: "/", label: "Hôm nay", icon: HouseIcon },
   { href: "/dat-hang", label: "Đặt hàng", icon: ClipboardListIcon },
-  { href: "/", label: "Tồn kho", icon: LayersIcon },
+  { href: "/ton-kho", label: "Tồn kho", icon: LayersIcon },
   { href: "/xuat-kho", label: "Xuất kho", icon: TruckIcon },
-  { href: "/nhap-kho", label: "Nhập kho", icon: PackagePlusIcon },
+  IMPORT,
   { href: "/cong-no", label: "Công nợ", icon: BookOpenTextIcon },
 ];
+// Thanh dưới đáy điện thoại chỉ đủ chỗ cho năm mục; Nhập kho nằm trong "Thêm".
+const PHONE = DAILY.filter((i) => i !== IMPORT);
 const OFFICE: NavItem[] = [
   { href: "/khach-hang", label: "Khách hàng", icon: UsersIcon },
   { href: "/nha-cung-cap", label: "Nhà cung cấp", icon: FactoryIcon },
+  { href: "/tai-lieu", label: "Tài liệu", icon: FolderIcon },
   { href: "/bao-cao", label: "Báo cáo", icon: ChartColumnIcon },
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },
 ];
@@ -83,7 +90,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const data = useMaybeData();
   const [more, setMore] = useState(false);
-  const inOffice = OFFICE.some((i) => i.href === pathname);
+  const extra = [IMPORT, ...OFFICE];
+  const inOffice = extra.some((i) => i.href === pathname);
   const tab =
     "flex flex-1 flex-col items-center gap-1 py-2 text-xs font-medium text-muted-foreground outline-none focus-visible:bg-muted";
 
@@ -113,7 +121,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Chính"
         className="fixed inset-x-0 bottom-0 z-40 flex border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
       >
-        {DAILY.map((i) => (
+        {PHONE.map((i) => (
           <Link
             key={i.href}
             href={i.href}
@@ -140,7 +148,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <DialogTitle>Thêm</DialogTitle>
           </DialogHeader>
           <div className="-mx-2 flex flex-col gap-1" onClick={() => setMore(false)}>
-            {OFFICE.map((i) => (
+            {extra.map((i) => (
               <SideLink key={i.href} item={i} active={pathname === i.href} />
             ))}
           </div>

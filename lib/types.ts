@@ -171,6 +171,24 @@ export type Settings = {
   slipNote: string;
 };
 
+export type Role = "owner" | "accountant" | "warehouse" | "sales";
+
+/** Một tệp tài liệu; nội dung tệp nằm ở kho tệp, `fileId` trỏ tới. */
+export type Doc = {
+  id: number;
+  name: string;
+  note: string;
+  fileName: string;
+  type: string;
+  size: number;
+  fileId: string;
+  /** Tài liệu chung: vai trò nào cũng đọc được */
+  shared: boolean;
+  /** Vai trò được đọc khi không phải tài liệu chung, ngoài chủ xưởng */
+  roles: Role[];
+  date: string;
+};
+
 export type Data = {
   version: 1;
   sample: boolean;
@@ -184,6 +202,9 @@ export type Data = {
     payment: number;
   };
   settings: Settings;
+  /** Vai trò đang dùng máy này */
+  role: Role;
+  docs: Doc[];
   products: Product[];
   rolls: Roll[];
   customers: Customer[];

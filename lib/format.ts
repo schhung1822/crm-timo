@@ -7,6 +7,24 @@ const dec = new Intl.NumberFormat("vi-VN", {
 // `|| 0` để số âm không (-0) không hiện thành "-0".
 export const num = (n: number) => int.format(n || 0);
 export const money = (n: number) => `${num(n)} đ`;
+const short = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+const shorter = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
+
+/** Tách số tiền lớn thành phần số và đơn vị gọn: 128,5 tr; 1,28 tỷ. Dưới một triệu thì giữ nguyên. */
+export function compactParts(n: number): { value: number; digits: number; unit: string } {
+  const a = Math.abs(n);
+  if (a >= 1e9) return { value: n / 1e9, digits: 2, unit: "tỷ" };
+  if (a >= 1e6) return { value: n / 1e6, digits: 1, unit: "tr" };
+  return { value: n || 0, digits: 0, unit: "" };
+}
+
+/** Số tiền viết gọn cho nhãn trục biểu đồ: 0; 500.000; 60 tr; 1,2 tỷ. */
+export function compactMoney(n: number) {
+  const { value, digits, unit } = compactParts(n);
+  if (!unit) return num(value);
+  return `${(digits === 2 ? shorter : short).format(value)} ${unit}`;
+}
+
 export const kg = (n: number) => `${dec.format(n)} kg`;
 export const kgNum = (n: number) => dec.format(n);
 

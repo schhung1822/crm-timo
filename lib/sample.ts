@@ -1,4 +1,5 @@
 import { createReceipt, createReturn, createSlip, importRolls, saveCustomer } from "./actions";
+import { addSampleDocs } from "./docs";
 import { date, num, toISODate } from "./format";
 import {
   createOrder,
@@ -34,6 +35,8 @@ export const emptyData = (): Data => ({
   imports: [],
   orders: [],
   suppliers: [],
+  role: "owner",
+  docs: [],
   payments: [],
   labels: [
     { id: 1, name: "Đã báo đơn", hex: "#1d5bbf" },
@@ -394,7 +397,7 @@ export function sampleData(): Data {
   const thu = customer("Cơ sở cô Thu", "0900 000 004", "Hóc Môn");
   const lanh = customer("May gia công Sáu Lành", "0900 000 005", "Bình Chánh", 3_200_000);
   const bien = customer("Đồ bơi Biển Xanh", "0900 000 006", "Nha Trang");
-  customer("Thời trang trẻ em Bống", "0900 000 007", "Thủ Đức");
+  const bong = customer("Thời trang trẻ em Bống", "0900 000 007", "Thủ Đức");
 
   const take = (productId: number, color: string, count: number, price: number): SlipLine => {
     const p = d.products.find((x) => x.id === productId)!;
@@ -419,6 +422,51 @@ export function sampleData(): Data {
     method: "cash" | "bank",
     note = "",
   ) => createReceipt(d, { customerId, date: ago(days), amount, method, note });
+
+  // Vài tháng trước đó, để biểu đồ có xu hướng. Mỗi đợt nhập bao nhiêu bán hết bấy nhiêu và
+  // khách trả đủ, nên tồn kho và công nợ hiện tại không đổi.
+  const history: [days: number, customerId: number, productId: number, color: string, rolls: number, price: number][] = [
+    [165, moc, cotton, "Trắng sữa", 6, 126_000],
+    [152, thu, jersey, "Trắng sữa", 5, 131_000],
+    [138, bien, net, "Đỏ cờ", 9, 68_000],
+    [127, bong, rib, "Nâu gụ", 4, 139_000],
+    [112, moc, cool, "Xám khói", 10, 75_000],
+    [104, thu, cotton, "Đỏ mận", 8, 132_000],
+    [96, bien, pique, "Đen tuyền", 9, 96_000],
+    [81, bong, interlock, "Vàng nghệ", 6, 95_000],
+    [73, moc, mesh, "Trắng tuyết", 12, 70_000],
+    [66, thu, fleece, "Xám khói", 7, 116_000],
+    [58, bien, cotton, "Trắng sữa", 11, 128_000],
+    [47, bong, cool, "Trắng tuyết", 8, 76_000],
+    [42, moc, jersey, "Trắng sữa", 6, 134_000],
+  ];
+  for (const [days, customerId, productId, color, count, price] of history) {
+    const current = d.rolls.find((r) => r.productId === productId && r.color === color)!;
+    const start = d.rolls.length;
+    importRolls(d, {
+      date: ago(days + 3),
+      note: "",
+      product: { id: productId },
+      lines: [
+        {
+          color,
+          hex: "",
+          lot: "",
+          cost: current.cost,
+          kgs: Array.from({ length: count }, (_, i) => Math.round((20 + ((i * 7) % 9) / 2) * 10) / 10),
+        },
+      ],
+    });
+    const slip = sell(customerId, days, {
+      productId,
+      label: take(productId, color, 0, price).label,
+      color,
+      price,
+      core: d.settings.core,
+      rolls: d.rolls.slice(start).map((r) => ({ rollId: r.id, kg: r.kg })),
+    });
+    pay(customerId, days - 4, slip.total, "bank");
+  }
 
   sell(khe, 31, take(cool, "Xám khói", 8, 76_000), take(mesh, "Trắng tuyết", 6, 71_000));
   sell(lan, 27, take(cotton, "Trắng sữa", 5, 128_000), take(rib, "Nâu gụ", 1, 142_000));
@@ -467,5 +515,6 @@ export function sampleData(): Data {
   });
   sell(moc, 1, take(interlock, "Hồng đào", 2, 97_000));
   addSampleOrders(d);
+  addSampleDocs(d);
   return d;
 }

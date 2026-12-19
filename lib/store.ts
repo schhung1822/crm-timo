@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { addSampleDocs } from "./docs";
 import { upgradeOrder } from "./orders";
 import { addSampleOrders, emptyData, sampleData } from "./sample";
 import { toast } from "./toast";
@@ -49,6 +50,8 @@ export function upgrade(old: Data): Data {
   for (const r of d.receipts) r.orderId ??= null;
   for (const o of d.orders) upgradeOrder(d, o);
   if (!old.orders && d.sample) addSampleOrders(d);
+  if (!old.docs && d.sample) addSampleDocs(d);
+  for (const x of d.docs) x.shared ??= false;
   return d;
 }
 
