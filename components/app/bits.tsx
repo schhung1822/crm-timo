@@ -289,6 +289,7 @@ export function Confirm({
   cancel = "Giữ lại",
   variant = "destructive",
   onConfirm,
+  children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -298,6 +299,8 @@ export function Confirm({
   cancel?: string;
   variant?: "default" | "destructive";
   onConfirm: () => void;
+  /** Phần nhập thêm đi kèm câu hỏi */
+  children?: React.ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -306,6 +309,7 @@ export function Confirm({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{body}</DialogDescription>
         </DialogHeader>
+        {children}
         <DialogFooter>
           <DialogClose render={<Button variant="outline" size="lg" />}>{cancel}</DialogClose>
           <Button

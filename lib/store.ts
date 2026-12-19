@@ -39,6 +39,7 @@ export function upgrade(old: Data): Data {
   if (!old.labels) d.seq.id += empty.labels.length;
   if (!old.labels) d.labels = empty.labels.map((l, i) => ({ ...l, id: d.seq.id - i }));
   // `??=` vì sổ lưu từ bản trước chưa có các trường này.
+  for (const p of d.products) p.photos ??= [];
   for (const r of d.rolls) {
     r.orderId ??= null;
     r.cost ??= 0;

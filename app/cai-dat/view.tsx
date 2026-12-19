@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { today } from "@/lib/format";
 import { exportFiles, importFiles, keepOnlyFiles } from "@/lib/files";
+import { orderPhotoIds } from "@/lib/orders";
 import { exportPhotos, importPhotos, keepOnlyPhotos } from "@/lib/photos";
 import { emptyData, sampleData } from "@/lib/sample";
 import { attempt, isData, replaceData, upgrade, useData } from "@/lib/store";
@@ -19,7 +20,7 @@ type Pending = {
   action: string;
   done: string;
   next: () => Data;
-  /** Ảnh phiếu và tệp tài liệu đi kèm bản sao lưu */
+  /** Ảnh phiếu, ảnh mã hàng và tệp tài liệu đi kèm bản sao lưu */
   photos?: unknown;
   files?: unknown;
 };
@@ -88,7 +89,8 @@ export function SettingsView() {
     setForm(next.settings);
     toast(done);
     // Dọn ảnh và tệp cũ không xong cũng không ảnh hưởng sổ mới.
-    await keepOnlyPhotos(next.orders.flatMap((o) => o.photos)).catch(() => {});
+    const used = [...next.orders.flatMap(orderPhotoIds), ...next.products.flatMap((p) => p.photos)];
+    await keepOnlyPhotos(used).catch(() => {});
     await keepOnlyFiles(next.docs.map((x) => x.fileId)).catch(() => {});
   };
 

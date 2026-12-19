@@ -6,6 +6,8 @@ export type Product = {
   fabric: string;
   width: string;
   colors: Color[];
+  /** Mã ảnh chi tiết trong kho ảnh */
+  photos: string[];
 };
 
 /** Một cây vải. `slipId = null` nghĩa là cây còn trong kho. */
@@ -153,8 +155,8 @@ export type Order = {
   labels: number[];
   /** Mã ảnh trong kho ảnh của trình duyệt, hoặc data URI với ảnh mẫu */
   photos: string[];
-  /** Nhật ký: mỗi mục là một lần đổi trạng thái hoặc một ghi chú */
-  log: { at: string; stage?: Stage; text?: string }[];
+  /** Nhật ký: mỗi mục là một lần đổi trạng thái, một ghi chú, hoặc ảnh xác minh của một chặng */
+  log: { at: string; stage?: Stage; text?: string; proof?: Stage; photos?: string[] }[];
 };
 
 export type Label = { id: number; name: string; hex: string };

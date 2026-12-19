@@ -27,6 +27,15 @@ export const nextStage = (id: Stage) => STAGES[stageIndex(id) + 1];
 /** Đơn còn đang chờ hàng từ nhà cung cấp. */
 export const isWaiting = (o: Pick<Order, "stage">) => stageIndex(o.stage) < stageIndex("arrived");
 
+/** Các chặng cần chụp ảnh xác minh. */
+export const needsProof = (id: Stage) => id === "reported" || id === "gathered" || id === "arrived";
+
+export const proofPhotos = (o: Order, stage: Stage) =>
+  o.log.flatMap((x) => (x.proof === stage ? (x.photos ?? []) : []));
+
+/** Mọi ảnh đơn đang giữ trong kho ảnh: ảnh phiếu và ảnh xác minh. */
+export const orderPhotoIds = (o: Order) => [...o.photos, ...o.log.flatMap((x) => x.photos ?? [])];
+
 export const UNIT_LABEL: Record<Unit, string> = { roll: "cây", kg: "kg", m: "m" };
 export const PAYER_LABEL: Record<Payer, string> = {
   shop: "Xưởng ứng trước",
@@ -253,6 +262,19 @@ export function moveOrder(d: Data, id: number, stage: Stage) {
 export function commentOrder(d: Data, id: number, text: string) {
   need(text.trim(), "Chưa nhập ghi chú.");
   find(d, id).log.push({ at: now(), text: text.trim() });
+}
+
+export function addProof(d: Data, id: number, stage: Stage, photos: string[]) {
+  find(d, id).log.push({ at: now(), proof: stage, photos });
+}
+
+/** Xoá ảnh xác minh, vẫn để lại dấu trong nhật ký. */
+export function removeProof(d: Data, id: number, photo: string) {
+  const order = find(d, id);
+  const entry = order.log.find((x) => x.photos?.includes(photo));
+  need(entry?.proof, "Không tìm thấy ảnh này.");
+  entry.photos = entry.photos!.filter((x) => x !== photo);
+  order.log.push({ at: now(), text: `Xoá 1 ảnh xác minh “${stageLabel(entry.proof)}”` });
 }
 
 export function deleteOrder(d: Data, id: number) {

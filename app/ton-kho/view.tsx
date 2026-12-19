@@ -18,6 +18,7 @@ import {
   Swatch,
   TextInput,
 } from "@/components/app/bits";
+import { PhotoGallery } from "@/components/app/photo-gallery";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,7 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { deleteRoll, updateRoll } from "@/lib/actions";
+import { addProductPhotos, deleteRoll, removeProductPhoto, updateRoll } from "@/lib/actions";
 import { date, kg, kgNum, matches, num, sumKg } from "@/lib/format";
 import { levelOf, stockOf, type Level, type ProductStock } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
@@ -227,6 +228,16 @@ function ProductDetail({ stock }: { stock: ProductStock }) {
               { label: "Cây đã xuất", value: num(stock.sold) },
             ]}
           />
+          <section>
+            <h3 className="mb-2 font-medium">Ảnh chi tiết</h3>
+            <PhotoGallery
+              className="sm:grid-cols-6 md:grid-cols-8"
+              title={`${product.code} ${product.fabric}`}
+              photos={product.photos}
+              onAdd={(d, ids) => addProductPhotos(d, product.id, ids)}
+              onRemove={(d, id) => removeProductPhoto(d, product.id, id)}
+            />
+          </section>
           <Link
             href={`/nhap-kho?ma=${product.id}`}
             className={cn(buttonVariants(), goldButton, "h-10 self-start")}

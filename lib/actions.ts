@@ -52,6 +52,7 @@ export function importRolls(d: Data, input: ImportInput) {
       fabric,
       width: input.product.width.trim(),
       colors: [] as Data["products"][number]["colors"],
+      photos: [] as string[],
     };
     d.products.push(product);
   }
@@ -91,6 +92,18 @@ export function importRolls(d: Data, input: ImportInput) {
   };
   d.imports.push(doc);
   return doc;
+}
+
+export function addProductPhotos(d: Data, productId: number, ids: string[]) {
+  const product = d.products.find((p) => p.id === productId);
+  need(product, "Không tìm thấy mã hàng này.");
+  product.photos.push(...ids);
+}
+
+export function removeProductPhoto(d: Data, productId: number, id: string) {
+  const product = d.products.find((p) => p.id === productId);
+  need(product, "Không tìm thấy mã hàng này.");
+  product.photos = product.photos.filter((x) => x !== id);
 }
 
 export function updateRoll(d: Data, id: number, patch: Pick<Roll, "kg" | "lot">) {

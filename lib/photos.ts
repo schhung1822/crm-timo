@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Kho ảnh phiếu trong IndexedDB. localStorage chỉ chứa được vài MB nên sổ chỉ giữ mã ảnh,
+ * Kho ảnh phiếu và ảnh mã hàng trong IndexedDB. localStorage chỉ chứa được vài MB nên sổ chỉ giữ mã ảnh,
  * còn ảnh đã thu nhỏ nằm ở đây.
  */
 export type Picture = { full: Blob; thumb: Blob };
@@ -92,7 +92,7 @@ export async function deletePhotos(ids: string[]) {
     }
 }
 
-/** Xoá mọi ảnh không còn đơn nào dùng, sau khi thay cả sổ. */
+/** Xoá mọi ảnh không còn đơn hay mã hàng nào dùng, sau khi thay cả sổ. */
 export async function keepOnlyPhotos(ids: string[]) {
   const keep = new Set(ids);
   const all = (await run("readonly", (s) => s.getAllKeys())) ?? [];

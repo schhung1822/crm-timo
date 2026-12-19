@@ -16,7 +16,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, matches } from "@/lib/format";
-import { isWaiting, moveOrder, stageLabel } from "@/lib/orders";
+import { addPhotos, PhotoDrafts } from "@/components/app/photo-gallery";
+import { addProof, isWaiting, moveOrder, needsProof, stageLabel } from "@/lib/orders";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Order, Stage } from "@/lib/types";
@@ -35,6 +36,8 @@ export function OrdersView() {
   const [target, setTarget] = useState<FormTarget | null>(null);
   const [pending, setPending] = useState<{ order: Order; to: Stage } | null>(null);
   const [receiving, setReceiving] = useState<ReceiveTarget | null>(null);
+  // Ảnh xác minh chọn sẵn trong hộp hỏi chuyển trạng thái.
+  const [proof, setProof] = useState<File[]>([]);
   // Mở từ màn hình "Hôm nay": bật sẵn chi tiết đúng đơn đó.
   const router = useRouter();
   const fromLink = useSearchParams().get("don");
@@ -83,12 +86,16 @@ export function OrdersView() {
     // Hàng vừa về thì kiểm và nhập kho luôn, thay cho câu hỏi xác nhận.
     const arriving =
       to === "arrived" && isWaiting(order) && !data.rolls.some((r) => r.orderId === id);
+    setProof([]);
     if (arriving) setReceiving({ order, move: true });
     else setPending({ order, to });
   };
   const move = ({ order, to }: { order: Order; to: Stage }) => {
     const moved = attempt((d) => moveOrder(d, order.id, to));
-    if (moved) toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.`);
+    if (!moved) return;
+    toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.`);
+    if (needsProof(to) && proof.length)
+      void addPhotos(proof, (d, ids) => addProof(d, order.id, to, ids));
   };
   const asked = useLast(pending);
   const confirmMove = asked && (
@@ -101,7 +108,16 @@ export function OrdersView() {
       cancel="Huỷ"
       variant="default"
       onConfirm={() => move(asked)}
-    />
+    >
+      {needsProof(asked.to) && (
+        <div>
+          <p className="mb-1.5 font-medium">
+            Ảnh xác minh <span className="font-normal text-muted-foreground">(không bắt buộc)</span>
+          </p>
+          <PhotoDrafts files={proof} onChange={setProof} />
+        </div>
+      )}
+    </Confirm>
   );
   const dialogs = (
     <>

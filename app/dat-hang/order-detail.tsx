@@ -6,22 +6,28 @@ import { cn } from "cn";
 import { ArrowRightIcon, PackagePlusIcon, PencilIcon, TruckIcon } from "lucide-react";
 import { Confirm, Field, goldButton, Picker, TextInput } from "@/components/app/bits";
 import { DocumentDialog } from "@/components/app/documents";
+import { PhotoGallery } from "@/components/app/photo-gallery";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
+  addProof,
   commentOrder,
   deleteOrder,
   heldRolls,
   isWaiting,
+  needsProof,
   nextStage,
   orderLineTotal,
+  orderPhotoIds,
   orderProfit,
   orderReady,
   orderTotal,
   PAYER_LABEL,
+  proofPhotos,
   qtyNum,
+  removeProof,
   slipDraftOf,
   STAGES,
   stageLabel,
@@ -133,6 +139,24 @@ export function OrderDetail({
             )}
             <LabelChips ids={o.labels} />
           </div>
+
+          {needsProof(o.stage) && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">Ảnh xác minh</h3>
+                <p className="text-muted-foreground">
+                  Cho bước “{stageLabel(o.stage)}”. Ảnh được ghi vào nhật ký.
+                </p>
+              </div>
+              <PhotoGallery
+                key={o.stage}
+                title={`${o.no}, ${stageLabel(o.stage)}`}
+                photos={proofPhotos(o, o.stage)}
+                onAdd={(d, ids) => addProof(d, o.id, o.stage, ids)}
+                onRemove={(d, id) => removeProof(d, o.id, id)}
+              />
+            </section>
+          )}
 
           <section className="flex flex-col gap-3 rounded-xl border p-3">
             <div>
@@ -339,12 +363,22 @@ export function OrderDetail({
                   <time dateTime={x.at} className="w-24 shrink-0 text-muted-foreground">
                     {time(x.at)}
                   </time>
-                  <span className="min-w-0 wrap-break-word">
-                    {!x.stage
-                      ? x.text
-                      : i === o.log.length - 1
-                        ? `Tạo đơn ở cột ${stageLabel(x.stage)}`
-                        : `Chuyển sang ${stageLabel(x.stage)}`}
+                  <span className="min-w-0 flex-1 wrap-break-word">
+                    {x.proof
+                      ? `Ảnh xác minh “${stageLabel(x.proof)}”`
+                      : !x.stage
+                        ? x.text
+                        : i === o.log.length - 1
+                          ? `Tạo đơn ở cột ${stageLabel(x.stage)}`
+                          : `Chuyển sang ${stageLabel(x.stage)}`}
+                    {x.proof && !x.photos?.length && " (đã xoá)"}
+                    {x.proof && !!x.photos?.length && (
+                      <PhotoGallery
+                        className="mt-1.5"
+                        title={`${o.no}, ${stageLabel(x.proof)}`}
+                        photos={x.photos}
+                      />
+                    )}
                   </span>
                 </li>
               ))}
@@ -376,7 +410,7 @@ export function OrderDetail({
         onOpenChange={setAsking}
         title={`Xoá đơn ${o.no}?`}
         body={[
-          `Đơn của ${o.customer} và ảnh phiếu sẽ mất, không lấy lại được.`,
+          `Đơn của ${o.customer} cùng ảnh phiếu, ảnh xác minh sẽ mất, không lấy lại được.`,
           o.deposit > 0 && `Tiền cọc ${money(o.deposit)} cũng bị gỡ khỏi công nợ của khách.`,
           held.length > 0 && `${held.length} cây đang giữ cho đơn sẽ thành hàng bán tự do.`,
         ]
@@ -386,7 +420,7 @@ export function OrderDetail({
         onConfirm={() => {
           const gone = attempt((d) => deleteOrder(d, o.id));
           if (!gone) return;
-          void deletePhotos(gone.photos).catch(() => {});
+          void deletePhotos(orderPhotoIds(gone)).catch(() => {});
           toast(`Đã xoá ${gone.no}.`);
           onClose();
         }}

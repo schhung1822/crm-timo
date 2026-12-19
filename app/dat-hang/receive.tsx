@@ -4,6 +4,7 @@ import { useState } from "react";
 import { cn } from "cn";
 import { Field, goldButton, TextInput, useLast } from "@/components/app/bits";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
+import { addPhotos, PhotoDrafts } from "@/components/app/photo-gallery";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { fold, kg, sumKg, today } from "@/lib/format";
-import { findProduct, moveOrder, qtyNum, receiveOrder, stageLabel, UNIT_LABEL } from "@/lib/orders";
+import { addProof, findProduct, moveOrder, qtyNum, receiveOrder, stageLabel, UNIT_LABEL } from "@/lib/orders";
 import { knownColors } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
@@ -57,6 +58,7 @@ function ReceiveForm({ target: { order, move }, close }: { target: ReceiveTarget
   const known = knownColors(data);
   const hexOf = (name: string) => [...known].find(([n]) => fold(n) === fold(name.trim()))?.[1];
   const [day, setDay] = useState(today);
+  const [proof, setProof] = useState<File[]>([]);
   const [lines, setLines] = useState<Line[]>(() =>
     order.lines.map((l, i) => ({
       line: i,
@@ -91,6 +93,8 @@ function ReceiveForm({ target: { order, move }, close }: { target: ReceiveTarget
       });
     });
     if (!done) return;
+    if (move && proof.length)
+      void addPhotos(proof, (d, ids) => addProof(d, order.id, "arrived", ids));
     const moved = move ? ` Đơn chuyển sang ${stageLabel("arrived")}.` : "";
     toast(
       stock
@@ -188,6 +192,15 @@ function ReceiveForm({ target: { order, move }, close }: { target: ReceiveTarget
             </section>
           );
         })}
+        {move && (
+          <section className="rounded-xl border p-3">
+            <h3 className="mb-2 font-semibold">
+              Ảnh xác minh{" "}
+              <span className="font-normal text-muted-foreground">(không bắt buộc)</span>
+            </h3>
+            <PhotoDrafts files={proof} onChange={setProof} />
+          </section>
+        )}
       </div>
 
       <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 border-t bg-muted/50 p-4">
