@@ -2,10 +2,10 @@
 
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { SendIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { BrandIcon } from "@/components/app/brand-icon";
 import { deleteCustomer } from "@/lib/actions";
 import { date, kgNum, money, num } from "@/lib/format";
 import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
@@ -83,7 +83,7 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
             disabled={!statement}
             onClick={() => statement && void shareFile(statement, ZALO)}
           >
-            <SendIcon />
+            <BrandIcon app={ZALO} className="size-5 rounded-md" />
             Gửi công nợ
           </Button>
           <Button size="lg" variant="outline" onClick={() => setModal("return")}>

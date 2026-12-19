@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { cn } from "cn";
 import { DownloadIcon, ExternalLinkIcon, Trash2Icon } from "lucide-react";
 import { Confirm, Field, TextInput } from "@/components/app/bits";
+import { BrandIcon } from "@/components/app/brand-icon";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -27,6 +29,8 @@ import type { Doc } from "@/lib/types";
  */
 const PREVIEW = ["application/pdf", "image/jpeg", "image/png", "image/gif", "image/webp", "text/plain"];
 
+const shareButton = "h-16 flex-col gap-1 px-1 text-xs";
+
 type Access = Pick<Doc, "shared" | "roles">;
 
 function AccessPicker({ value, onChange }: { value: Access; onChange: (access: Access) => void }) {
@@ -34,25 +38,22 @@ function AccessPicker({ value, onChange }: { value: Access; onChange: (access: A
   return (
     <fieldset>
       <legend className="mb-1.5 text-sm font-medium">Quyền xem</legend>
-      <label className="flex items-start gap-2.5 rounded-lg bg-muted px-3 py-2.5 text-sm">
-        <Checkbox
-          className="mt-0.5"
-          checked={shared}
-          onCheckedChange={(on) => onChange({ shared: on, roles })}
-        />
-        <span>
-          <span className="block font-medium">Tài liệu chung</span>
-          <span className="block text-muted-foreground">Ai dùng CRM cũng xem được.</span>
-        </span>
+      <label className="flex min-h-10 items-center gap-2.5 rounded-lg bg-muted px-3 py-1.5 text-sm">
+        <Checkbox checked={shared} onCheckedChange={(on) => onChange({ shared: on, roles })} />
+        <span className="font-medium">Tài liệu chung</span>
+        <span className="ml-auto text-xs text-muted-foreground">ai cũng xem được</span>
       </label>
       {!shared && (
         <>
-          <p className="mt-3 mb-1 text-sm text-muted-foreground">
-            Hoặc chỉ cho vai trò được chọn. Chủ xưởng luôn đọc được.
+          <p className="mt-2 mb-1.5 text-xs text-muted-foreground">
+            Hoặc chọn vai trò. Chủ xưởng luôn xem được.
           </p>
-          <div className="flex flex-col">
+          <div className="grid grid-cols-3 gap-2">
             {GRANTABLE.map((role) => (
-              <label key={role} className="flex h-9 items-center gap-2.5 px-3 text-sm">
+              <label
+                key={role}
+                className="flex h-10 items-center justify-center gap-1.5 rounded-lg border text-sm has-data-checked:border-primary has-data-checked:bg-secondary"
+              >
                 <Checkbox
                   checked={roles.includes(role)}
                   onCheckedChange={(on) =>
@@ -181,7 +182,11 @@ export function DocDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent>
+      {/* Máy tính: chủ xưởng thấy hai cột, xem và chia sẻ bên trái, sửa thông tin bên phải. */}
+      <DialogContent
+        className={owner ? "md:max-w-3xl" : "md:max-w-lg"}
+        bodyClassName={cn("gap-3", owner && "md:grid-cols-2 md:items-start md:gap-x-5")}
+      >
         {doc && <DocBody key={doc.id} doc={doc} owner={owner} onClose={onClose} />}
       </DialogContent>
     </Dialog>
@@ -238,49 +243,54 @@ function DocBody({ doc, owner, onClose }: { doc: Doc; owner: boolean; onClose: (
 
   return (
     <>
-      <DialogHeader>
-        <DialogTitle className="pr-8 leading-snug">{doc.name}</DialogTitle>
+      <DialogHeader className={cn("gap-1", owner && "md:col-span-2")}>
+        <DialogTitle className="line-clamp-2 pr-8 leading-snug">{doc.name}</DialogTitle>
         <DialogDescription>
-          {doc.fileName}, {fileSize(doc.size)}, {date(doc.date)}
-          {!owner && doc.note && `. ${doc.note}`}
+          <span className="flex">
+            <span className="truncate">{doc.fileName}</span>
+            <span className="shrink-0">
+              &nbsp;· {fileSize(doc.size)} · {date(doc.date)}
+            </span>
+          </span>
+          {!owner && doc.note && <span className="block">{doc.note}</span>}
         </DialogDescription>
       </DialogHeader>
 
-      {file === "missing" ? (
-        <p className="text-sm text-destructive">Không tìm thấy tệp trên máy này.</p>
-      ) : (
-        ready && <Preview doc={doc} file={ready} />
-      )}
+      <div className="flex min-w-0 flex-col gap-3">
+        {file === "missing" ? (
+          <p className="text-sm text-destructive">Không tìm thấy tệp trên máy này.</p>
+        ) : (
+          <Preview doc={doc} file={ready} />
+        )}
 
-      <div>
-        <p className="mb-1.5 text-sm font-medium">Chia sẻ qua</p>
-        <div className="grid grid-cols-3 gap-2">
-          {CHAT_APPS.map((app) => (
-            <Button
-              key={app.name}
-              variant="outline"
-              className="h-10"
-              disabled={!ready}
-              onClick={() => share(app)}
-            >
-              <span
-                aria-hidden="true"
-                className="size-2.5 rounded-full"
-                style={{ background: app.color }}
-              />
-              {app.name}
+        <div>
+          <p className="mb-1.5 text-sm font-medium">Chia sẻ qua</p>
+          <div className="grid grid-cols-4 gap-2">
+            {CHAT_APPS.map((app) => (
+              <Button
+                key={app.name}
+                variant="outline"
+                className={shareButton}
+                disabled={!ready}
+                onClick={() => share(app)}
+              >
+                <BrandIcon app={app} />
+                {app.name}
+              </Button>
+            ))}
+            <Button variant="outline" className={shareButton} disabled={!ready} onClick={download}>
+              <span className="flex size-8 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
+                <DownloadIcon />
+              </span>
+              Tải về
             </Button>
-          ))}
+          </div>
         </div>
-        <Button variant="ghost" className="mt-2 h-10 w-full" disabled={!ready} onClick={download}>
-          <DownloadIcon />
-          Tải về
-        </Button>
       </div>
 
       {owner && (
         <form
-          className="flex flex-col gap-4 border-t pt-4"
+          className="flex min-w-0 flex-col gap-3 border-t pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-5"
           onSubmit={(e) => {
             e.preventDefault();
             const ok = attempt((d) => {
@@ -346,18 +356,25 @@ function DocBody({ doc, owner, onClose }: { doc: Doc; owner: boolean; onClose: (
   );
 }
 
-function Preview({ doc, file }: { doc: Doc; file: Loaded }) {
-  if (!PREVIEW.includes(doc.type)) return null;
+/** Khung ảnh giữ sẵn chiều cao để popup không giật khi tệp đọc xong. */
+function Preview({ doc, file }: { doc: Doc; file: Loaded | null }) {
+  if (doc.type.startsWith("image/") && PREVIEW.includes(doc.type))
+    return (
+      <div className="h-40 rounded-lg bg-muted md:h-72">
+        {file && (
+          // Ảnh nằm trong máy (blob:), bộ tối ưu ảnh của Next không đọc được.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={file.url} alt={doc.name} className="size-full object-scale-down" />
+        )}
+      </div>
+    );
+  if (!file || !PREVIEW.includes(doc.type)) return null;
   if (doc.type === "text/plain")
     return (
-      <pre className="max-h-48 overflow-auto rounded-lg bg-muted p-3 font-sans text-sm whitespace-pre-wrap">
+      <pre className="max-h-40 overflow-auto rounded-lg bg-muted p-3 font-sans text-sm wrap-anywhere whitespace-pre-wrap md:max-h-72">
         {file.text}
       </pre>
     );
-  if (doc.type.startsWith("image/"))
-    // Ảnh nằm trong máy (blob:), bộ tối ưu ảnh của Next không đọc được.
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img src={file.url} alt={doc.name} className="max-h-64 w-full rounded-lg object-contain" />;
   return (
     <a
       href={file.url}

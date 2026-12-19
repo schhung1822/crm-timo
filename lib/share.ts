@@ -2,12 +2,12 @@
 
 import { toast } from "./toast";
 
-export type ChatApp = { name: string; url: string; color: string };
+export type ChatApp = { name: "Zalo" | "Messenger" | "WeChat"; url: string; color: string };
 
 export const ZALO: ChatApp = { name: "Zalo", url: "https://chat.zalo.me/", color: "#0068ff" };
 export const CHAT_APPS: ChatApp[] = [
   ZALO,
-  { name: "Messenger", url: "https://www.facebook.com/messages/", color: "#a033ff" },
+  { name: "Messenger", url: "https://www.facebook.com/messages/", color: "#0866ff" },
   { name: "WeChat", url: "https://web.wechat.com/", color: "#07c160" },
 ];
 

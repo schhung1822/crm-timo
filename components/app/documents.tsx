@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { DownloadIcon, PrinterIcon, SendIcon } from "lucide-react";
+import { DownloadIcon, PrinterIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { BrandIcon } from "@/components/app/brand-icon";
 import { date, kgNum, money, moneyInWords, num } from "@/lib/format";
 import {
   balanceOf,
@@ -103,7 +104,7 @@ function Preview({ doc }: { doc: DocRef }) {
             In phiếu
           </Button>
           <Button size="lg" disabled={!image} onClick={() => image && void shareFile(image, ZALO)}>
-            <SendIcon />
+            <BrandIcon app={ZALO} className="size-5 rounded-md" />
             Gửi Zalo
           </Button>
         </div>
