@@ -1,22 +1,27 @@
 "use client";
 
+import Link from "next/link";
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { Button } from "@/components/ui/button";
+import { PlusIcon } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BrandIcon } from "@/components/app/brand-icon";
 import { deleteCustomer } from "@/lib/actions";
 import { date, kgNum, money, num } from "@/lib/format";
+import { orderLineText, ordersOf, orderTotal, stageLabel } from "@/lib/orders";
 import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
 import { shareFile, ZALO } from "@/lib/share";
 import { debtImage } from "@/lib/slip-image";
-import { attempt, useData } from "@/lib/store";
+import { useOrderStaff } from "@/lib/staff";
+import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Customer } from "@/lib/types";
 import { Confirm, DetailDialog, Empty, Figures, goldButton, useLast } from "./bits";
 import { CustomerFormDialog } from "./customer-form";
 import { DocumentDialog, type DocRef } from "./documents";
+import { useCanEdit, useHasEdit } from "./access";
 import { ReceiptDialog, ReturnDialog } from "./payment-dialogs";
 import { useImageFile } from "./use-image-file";
 
@@ -43,6 +48,14 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
   const data = useData();
   const [modal, setModal] = useState<Modal | null>(null);
   const [doc, setDoc] = useState<DocRef | null>(null);
+  const can = useCanEdit();
+  const hasEdit = useHasEdit();
+  const perms = useSessionUser()?.permissions;
+  const seesOrders = !perms || perms.orders !== "none";
+  const staffOf = useOrderStaff();
+  const orders = seesOrders ? ordersOf(data, customer.id) : [];
+  // Khách còn đơn đặt hàng thì không xoá được, nên ẩn nút xoá.
+  const hasOrders = data.orders.some((o) => o.customerId === customer.id);
   const { bought, paid, returned, balance, ...summary } = summaryOf(data, customer);
   const entries = summary.entries.toReversed();
   const statement = useImageFile(
@@ -86,12 +99,16 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
             <BrandIcon app={ZALO} className="size-5 rounded-md" />
             Gửi công nợ
           </Button>
-          <Button size="lg" variant="outline" onClick={() => setModal("return")}>
-            Trả hàng
-          </Button>
-          <Button size="lg" className={goldButton} onClick={() => setModal("receipt")}>
-            Thu tiền
-          </Button>
+          {can("debt") && (
+            <>
+              <Button size="lg" variant="outline" onClick={() => setModal("return")}>
+                Trả hàng
+              </Button>
+              <Button size="lg" className={goldButton} onClick={() => setModal("receipt")}>
+                Thu tiền
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -111,6 +128,11 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
             <TabsTrigger value="ledger" className="px-3">
               Sổ nợ
             </TabsTrigger>
+            {seesOrders && (
+              <TabsTrigger value="orders" className="px-3">
+                Đơn đặt hàng
+              </TabsTrigger>
+            )}
             <TabsTrigger value="goods" className="px-3">
               Hàng đã lấy
             </TabsTrigger>
@@ -154,6 +176,61 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
               </ul>
             )}
           </TabsContent>
+          {seesOrders && (
+            <TabsContent value="orders" className="flex flex-col gap-3 pt-2">
+              {hasEdit("orders") && (
+                <Link
+                  href={`/dat-hang?khach=${customer.id}`}
+                  className={cn(buttonVariants({ variant: "outline", size: "lg" }), "self-start")}
+                >
+                  <PlusIcon />
+                  Lên đơn cho khách này
+                </Link>
+              )}
+              {orders.length === 0 ? (
+                <Empty>Khách này chưa có đơn đặt hàng nào.</Empty>
+              ) : (
+                <ul className="divide-y">
+                  {orders.map((o) => {
+                    const total = orderTotal(o);
+                    const who = staffOf(o);
+                    return (
+                      <li key={o.id}>
+                        <Link
+                          href={`/dat-hang?don=${o.id}`}
+                          className="flex w-full items-start justify-between gap-4 rounded-md px-2 py-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                        >
+                          <span className="min-w-0">
+                            <span className="font-medium">{o.no}</span>
+                            <span className="text-muted-foreground">, ngày {date(o.date)}</span>
+                            <span className="block text-muted-foreground">
+                              {o.lines.map(orderLineText).join("; ") || "Chưa ghi hàng"}
+                            </span>
+                            {who && (
+                              <span className="block text-muted-foreground">Phụ trách: {who}</span>
+                            )}
+                          </span>
+                          <span className="shrink-0 text-right whitespace-nowrap">
+                            <span
+                              className={cn(
+                                "font-medium",
+                                o.stage === "done" && "font-normal text-muted-foreground",
+                              )}
+                            >
+                              {stageLabel(o.stage)}
+                            </span>
+                            <span className="block text-muted-foreground">
+                              {total === null ? "Chưa đủ số tính tiền" : money(total)}
+                            </span>
+                          </span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </TabsContent>
+          )}
           <TabsContent value="goods" className="flex flex-col gap-5 pt-2">
             {slips.length === 0 && <Empty>Khách này chưa lấy hàng lần nào.</Empty>}
             {slips.map((s) => (
@@ -229,10 +306,12 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
               <dd>{customer.note || "Không có"}</dd>
             </dl>
             <div className="flex gap-2">
-              <Button variant="outline" size="lg" onClick={() => setModal("edit")}>
-                Sửa thông tin
-              </Button>
-              {entries.length === 0 && (
+              {can("customers") && (
+                <Button variant="outline" size="lg" onClick={() => setModal("edit")}>
+                  Sửa thông tin
+                </Button>
+              )}
+              {can("customers") && entries.length === 0 && !hasOrders && (
                 <Button variant="destructive" size="lg" onClick={() => setModal("delete")}>
                   Xoá khách
                 </Button>

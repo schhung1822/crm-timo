@@ -81,6 +81,12 @@ export function addSampleOrders(d: Data) {
   const fleece = supplier("Nỉ Hoa Nam", "+86 000 0000 003", "Phật Sơn, nỉ các loại");
 
   const made: Order[] = [];
+  /** Khách và nhà cung cấp mẫu đã có sẵn, đơn mẫu chỉ trỏ tới theo tên. */
+  const ref = (list: { id: number; name: string }[], name: string) => {
+    const found = list.find((x) => x.name === name);
+    if (!found) throw new Error(`Dữ liệu mẫu thiếu "${name}".`);
+    return { id: found.id };
+  };
   const order = (s: {
     customer: string;
     days: number;
@@ -96,7 +102,7 @@ export function addSampleOrders(d: Data) {
     const day = ago(s.days);
     const deposit = s.deposit ?? 0;
     const o = createOrder(d, {
-      customer: s.customer,
+      customer: ref(d.customers, s.customer),
       date: day,
       stage: "new",
       lines: s.lines,
@@ -105,8 +111,9 @@ export function addSampleOrders(d: Data) {
       note: s.note ?? "",
       labels: s.labels ?? [],
       photos: s.photo === false ? [] : [slipPicture(s.customer, day, s.lines, deposit)],
-      supplier: s.supplier ?? "",
+      supplier: s.supplier ? ref(d.suppliers, s.supplier) : null,
       payer: s.payer ?? "shop",
+      staffId: null,
     });
     for (const x of STAGES.slice(1, STAGES.findIndex((x) => x.id === s.stage) + 1))
       moveOrder(d, o.id, x.id);

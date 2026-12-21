@@ -2,8 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { cn } from "cn";
 import {
   BookOpenTextIcon,
@@ -16,14 +16,19 @@ import {
   LayersIcon,
   PackagePlusIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   TruckIcon,
   UsersIcon,
   type LucideIcon,
 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useMaybeData } from "@/lib/store";
+import { firstAllowedHref, sectionInfo, sectionOfPath, type Permissions } from "@/lib/permissions";
+import { reloadData, useMaybeData, useSessionUser, useStoreStatus } from "@/lib/store";
 import logo from "@/public/img/logo/timo-nen-vang.png";
+import { NoAccess, ReadOnlyBanner, ReadOnlyContext } from "./access";
+import { AccountButton, AccountDialog } from "./account";
 import { Toaster } from "./toaster";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
@@ -46,6 +51,20 @@ const OFFICE: NavItem[] = [
   { href: "/bao-cao", label: "Báo cáo", icon: ChartColumnIcon },
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },
 ];
+/** Chỉ chủ xưởng thấy: cấp và quản lý tài khoản đăng nhập. */
+const ACCOUNTS: NavItem = { href: "/tai-khoan", label: "Tài khoản", icon: ShieldCheckIcon };
+const officeFor = (owner: boolean) =>
+  owner ? [...OFFICE.slice(0, -1), ACCOUNTS, ...OFFICE.slice(-1)] : OFFICE;
+
+/** Ẩn khỏi menu những mục vai trò không được xem. Chưa biết quyền (đang tải) thì hiện đủ. */
+// Chưa biết quyền (phiên chưa tải xong) thì chưa hiện mục nào, để không loé ra mục sẽ bị ẩn.
+const visible = (items: NavItem[], p: Permissions | undefined) =>
+  p
+    ? items.filter((i) => {
+        const s = sectionOfPath(i.href);
+        return !s || p[s] !== "none";
+      })
+    : [];
 
 function Brand() {
   return (
@@ -89,8 +108,33 @@ function SideLink({
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const data = useMaybeData();
+  const status = useStoreStatus();
+  const user = useSessionUser();
   const [more, setMore] = useState(false);
-  const extra = [IMPORT, ...OFFICE];
+  const [account, setAccount] = useState(false);
+  const router = useRouter();
+  const perms = user?.permissions;
+  const daily = visible(DAILY, perms);
+  const phone = visible(PHONE, perms);
+  const office = visible(officeFor(user?.role === "owner"), perms);
+  const extra = visible([IMPORT, ...office], perms);
+  const section = sectionOfPath(pathname);
+  const level = section && perms ? perms[section] : "edit";
+  const home = perms ? firstAllowedHref(perms) : null;
+  // Trang chủ bị ẩn với vai trò này: đưa thẳng tới mục đầu tiên được xem.
+  useEffect(() => {
+    if (pathname === "/" && level === "none" && home && home !== "/") router.replace(home);
+  }, [pathname, level, home, router]);
+  const readOnly = !!section && level === "view" && sectionInfo(section).editable;
+  const page =
+    section && level === "none" ? (
+      <NoAccess label={sectionInfo(section).label} />
+    ) : (
+      <ReadOnlyContext.Provider value={readOnly}>
+        {readOnly && section && <ReadOnlyBanner label={sectionInfo(section).label} />}
+        {children}
+      </ReadOnlyContext.Provider>
+    );
   const inOffice = extra.some((i) => i.href === pathname);
   const tab =
     "flex flex-1 flex-col items-center gap-1 py-2 text-xs font-medium text-muted-foreground outline-none focus-visible:bg-muted";
@@ -99,21 +143,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="md:grid md:grid-cols-[14rem_minmax(0,1fr)]">
       <aside className="sticky top-0 hidden h-dvh flex-col gap-6 bg-primary p-4 pt-5 md:flex">
         <Brand />
-        <nav aria-label="Chính" className="flex flex-1 flex-col gap-1">
-          {DAILY.map((i) => (
+        <nav aria-label="Chính" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+          {daily.map((i) => (
             <SideLink key={i.href} item={i} active={pathname === i.href} onIndigo />
           ))}
-          <div className="my-3 border-t border-white/20" />
-          {OFFICE.map((i) => (
+          {daily.length > 0 && office.length > 0 && (
+            <div className="my-3 border-t border-white/20" />
+          )}
+          {office.map((i) => (
             <SideLink key={i.href} item={i} active={pathname === i.href} onIndigo />
           ))}
         </nav>
-        <p className="truncate px-2 text-sm text-white/80">{data?.settings.shopName}</p>
+        <div className="flex flex-col gap-1 border-t border-white/20 pt-3">
+          {user && <AccountButton user={user} onClick={() => setAccount(true)} onIndigo />}
+        </div>
       </aside>
 
       <div className="min-w-0">
         <main className="w-full px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-28 md:px-8 md:pt-8 md:pb-12">
-          {data ? children : <Loading />}
+          {data ? (
+            page
+          ) : status.status === "error" ? (
+            <LoadError message={status.error} />
+          ) : (
+            <Loading />
+          )}
         </main>
       </div>
 
@@ -121,7 +175,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Chính"
         className="fixed inset-x-0 bottom-0 z-40 flex border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
       >
-        {PHONE.map((i) => (
+        {phone.map((i) => (
           <Link
             key={i.href}
             href={i.href}
@@ -152,9 +206,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <SideLink key={i.href} item={i} active={pathname === i.href} />
             ))}
           </div>
+          {user && (
+            <div className="-mx-2 border-t pt-2">
+              <AccountButton
+                user={user}
+                onClick={() => {
+                  setMore(false);
+                  setAccount(true);
+                }}
+              />
+            </div>
+          )}
         </DialogContent>
       </Dialog>
+      <AccountDialog user={user} open={account} onOpenChange={setAccount} />
       <Toaster />
+    </div>
+  );
+}
+
+function LoadError({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex max-w-lg flex-col items-start gap-3 rounded-xl border bg-card p-5"
+    >
+      <h1 className="text-lg font-semibold">Chưa mở được sổ kho</h1>
+      <p className="text-sm text-muted-foreground">{message}</p>
+      <Button className="h-10" onClick={reloadData}>
+        Thử lại
+      </Button>
     </div>
   );
 }

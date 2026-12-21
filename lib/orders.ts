@@ -1,5 +1,13 @@
-import { createSlip, docNo, importRolls, need, nextId, type SlipInput } from "./actions";
-import { fold, kg as kgText, money, sumKg, today } from "./format";
+import {
+  createSlip,
+  docNo,
+  importRolls,
+  need,
+  nextId,
+  saveCustomer,
+  type SlipInput,
+} from "./actions";
+import { digits, fold, kg as kgText, money, sumKg, today } from "./format";
 import { canTake, lastPrice } from "./queries";
 import type {
   Data,
@@ -139,18 +147,121 @@ export function orderReady(d: Data, o: Order) {
   );
 }
 
+export type LastSale = { price: number; per: OrderLine["per"]; no: string; date: string };
+
+/** Trong một đơn hay phiếu: lấy dòng cùng màu nếu có, vì mỗi màu có thể một giá; không thì dòng cuối. */
+function pickLine<T extends { color: string }>(lines: T[], color: string) {
+  const wanted = fold(color.trim());
+  return (wanted && lines.findLast((l) => fold(l.color) === wanted)) || lines.at(-1);
+}
+
+/**
+ * Giá bán gần nhất của một mã hàng cho đúng khách này, lấy từ đơn đặt hàng hoặc phiếu xuất (phiếu xuất
+ * luôn tính theo ký). Hàng đặt theo ký hay mét thì chỉ lấy giá cùng đơn vị. Bỏ qua đơn `except`, là đơn
+ * đang sửa. null khi khách chưa mua mã này lần nào.
+ */
+export function lastSale(
+  d: Data,
+  customerId: number,
+  line: Pick<OrderLine, "product" | "color" | "unit">,
+  except: number | null = null,
+): LastSale | null {
+  const code = fold(line.product.trim());
+  if (!code) return null;
+  const fits = (per: LastSale["per"]) => line.unit === "roll" || line.unit === per;
+  const productId = findProduct(d, line.product)?.id;
+  let best: (LastSale & { id: number }) | null = null;
+  const take = (x: LastSale & { id: number }) => {
+    if (!best || x.date > best.date || (x.date === best.date && x.id > best.id)) best = x;
+  };
+  for (const o of d.orders) {
+    if (o.customerId !== customerId || o.id === except) continue;
+    const mine = o.lines.filter((l) => l.price > 0 && fold(l.product) === code && fits(l.per));
+    const l = pickLine(mine, line.color);
+    if (l) take({ price: l.price, per: l.per, no: o.no, date: o.date, id: o.id });
+  }
+  if (fits("kg"))
+    for (const s of d.slips) {
+      if (s.customerId !== customerId) continue;
+      const mine = s.lines.filter(
+        (l) =>
+          l.price > 0 &&
+          (productId !== undefined ? l.productId === productId : fold(l.label) === code),
+      );
+      const l = pickLine(mine, line.color);
+      if (l) take({ price: l.price, per: "kg", no: s.no, date: s.date, id: s.id });
+    }
+  // TypeScript không theo được phép gán trong `take`, nên nói rõ kiểu ở đây.
+  const found = best as (LastSale & { id: number }) | null;
+  return found && { price: found.price, per: found.per, no: found.no, date: found.date };
+}
+
+/** Đơn của một khách: đơn đang làm lên trước, rồi mới tới đơn xong; trong mỗi nhóm đơn mới nhất trước. */
+export const ordersOf = (d: Data, customerId: number) =>
+  d.orders
+    .filter((o) => o.customerId === customerId)
+    .sort(
+      (a, b) =>
+        Number(a.stage === "done") - Number(b.stage === "done") ||
+        b.date.localeCompare(a.date) ||
+        b.id - a.id,
+    );
+
 /** Cây đã về kho và đang giữ cho đơn này. */
 export const heldRolls = (d: Data, orderId: number) =>
   d.rolls.filter((r) => r.orderId === orderId && r.slipId === null);
 
-export type OrderInput = Omit<Order, "id" | "no" | "log" | "customerId" | "supplierId"> & {
-  /** Tên nhà cung cấp, để trống nếu lấy hàng sẵn trong kho */
-  supplier: string;
+/** Khách hay nhà cung cấp chọn trong danh sách, hoặc thêm mới ngay lúc lên đơn. */
+export type PartyInput = { id: number } | { name: string; phone: string; address?: string };
+
+export type OrderInput = Omit<
+  Order,
+  "id" | "no" | "log" | "customer" | "customerId" | "supplierId"
+> & {
+  customer: PartyInput;
+  /** null nếu lấy hàng sẵn trong kho, không đặt nhà cung cấp */
+  supplier: PartyInput | null;
   depositMethod: Receipt["method"];
 };
 
-/** Gõ tên chưa có trong danh sách thì thêm luôn, để đơn nào cũng gắn với một khách có sổ nợ. */
-function linkCustomer(d: Data, name: string) {
+/** Số điện thoại tối thiểu bao nhiêu chữ số mới coi là đã nhập. */
+export const PHONE_DIGITS = 8;
+
+/** Khách có sẵn theo mã, hoặc thêm khách mới; khách mới phải có số điện thoại và không trùng khách cũ. */
+function linkCustomer(d: Data, input: PartyInput) {
+  if ("id" in input) {
+    const found = d.customers.find((c) => c.id === input.id);
+    need(found, "Không tìm thấy khách này, có thể vừa bị xoá. Hãy chọn lại khách.");
+    return found;
+  }
+  need(input.name.trim(), "Chưa nhập tên khách mới.");
+  const phone = digits(input.phone);
+  need(phone.length >= PHONE_DIGITS, "Khách mới cần số điện thoại, ví dụ 0901 234 567.");
+  const same = d.customers.find((c) => digits(c.phone) === phone);
+  need(!same, `Số ${input.phone.trim()} đã là của khách "${same?.name}". Hãy chọn khách đó.`);
+  return saveCustomer(d, null, { ...input, address: input.address ?? "", note: "", opening: 0 });
+}
+
+function linkSupplier(d: Data, input: PartyInput | null) {
+  if (!input) return null;
+  if ("id" in input) {
+    const found = d.suppliers.find((s) => s.id === input.id);
+    need(found, "Không tìm thấy nhà cung cấp này, có thể vừa bị xoá. Hãy chọn lại.");
+    return found;
+  }
+  const name = input.name.trim();
+  need(name, "Chưa nhập tên nhà cung cấp mới.");
+  need(
+    !d.suppliers.some((s) => fold(s.name) === fold(name)),
+    `Đã có nhà cung cấp tên "${name}". Hãy chọn trong danh sách.`,
+  );
+  const supplier = { id: nextId(d), name, phone: input.phone.trim(), note: "" };
+  d.suppliers.push(supplier);
+  return supplier;
+}
+
+/** Đơn lưu từ bản trước chỉ có tên khách: tìm theo tên, không có thì thêm khách mới. */
+function customerByName(d: Data, name: string) {
   const found = d.customers.find((c) => fold(c.name) === fold(name));
   if (found) return found;
   const customer = { id: nextId(d), name, phone: "", address: "", note: "", opening: 0 };
@@ -158,18 +269,7 @@ function linkCustomer(d: Data, name: string) {
   return customer;
 }
 
-function linkSupplier(d: Data, name: string) {
-  if (!name) return null;
-  const found = d.suppliers.find((s) => fold(s.name) === fold(name));
-  if (found) return found;
-  const supplier = { id: nextId(d), name, phone: "", note: "" };
-  d.suppliers.push(supplier);
-  return supplier;
-}
-
 function build(d: Data, input: OrderInput) {
-  const name = input.customer.trim();
-  need(name, "Chưa nhập tên khách hàng.");
   need(input.date, "Chưa chọn ngày đặt.");
   const lines = input.lines
     .map((l) => ({ ...l, product: l.product.trim(), color: l.color.trim() }))
@@ -181,11 +281,11 @@ function build(d: Data, input: OrderInput) {
       `${l.product}: số lượng chưa đúng. Ví dụ 2, 110,5 hoặc 2.000.`,
     );
   }
-  const customer = linkCustomer(d, name);
+  const customer = linkCustomer(d, input.customer);
   return {
     customer: customer.name,
     customerId: customer.id,
-    supplierId: linkSupplier(d, input.supplier.trim())?.id ?? null,
+    supplierId: linkSupplier(d, input.supplier)?.id ?? null,
     payer: input.payer,
     date: input.date,
     stage: input.stage,
@@ -194,6 +294,7 @@ function build(d: Data, input: OrderInput) {
     note: input.note.trim(),
     labels: input.labels,
     photos: input.photos,
+    staffId: input.staffId,
   };
 }
 
@@ -398,6 +499,7 @@ export function createOrderSlip(d: Data, orderId: number, input: SlipInput) {
 /** Đơn lưu từ bản trước: gắn với khách trong danh sách và đưa tiền cọc vào công nợ. */
 export function upgradeOrder(d: Data, o: Order) {
   o.supplierId ??= null;
+  o.staffId ??= null;
   o.payer ??= "shop";
   for (const l of o.lines) l.cost ??= 0;
   if (o.customerId != null) return;
@@ -406,7 +508,7 @@ export function upgradeOrder(d: Data, o: Order) {
   const close = d.customers.filter((c) => fold(c.name).includes(name));
   const customer =
     d.customers.find((c) => fold(c.name) === name) ??
-    (name && close.length === 1 ? close[0] : linkCustomer(d, o.customer.trim() || "Khách lẻ"));
+    (name && close.length === 1 ? close[0] : customerByName(d, o.customer.trim() || "Khách lẻ"));
   o.customerId = customer.id;
   o.customer = customer.name;
   syncDeposit(d, o, "cash", o.date);

@@ -1,0 +1,118 @@
+import { requireUser } from "@/lib/server/auth";
+import {
+  commitBook,
+  currentMeta,
+  currentRev,
+  currentRolls,
+  loadBook,
+  parseCommit,
+} from "@/lib/server/book";
+import { HttpError } from "@/lib/server/db";
+import { fail, json, readJson } from "@/lib/server/http";
+import { orderStaff, receiptOrders } from "@/lib/server/rules";
+import type { SessionUser } from "@/lib/account";
+import { forbiddenChange, rollChanges } from "@/lib/permissions";
+import type { Collection, Commit } from "@/lib/sync";
+
+type Entity = { id: number; staffId?: unknown; orderId?: unknown };
+
+/**
+ * Nhân viên chỉ được xem đơn của mình thì cũng chỉ được thêm, sửa, xoá đơn của mình (đơn mới phải đứng tên
+ * mình), và chỉ đụng tới phiếu thu tiền cọc của đơn mình. Trả về câu báo lỗi, hoặc null nếu được.
+ */
+async function foreignOrderChange(user: SessionUser, commit: Commit): Promise<string | null> {
+  const orders = commit.tables.orders ?? { upsert: [], remove: [] };
+  const receipts = commit.tables.receipts ?? { upsert: [], remove: [] };
+  const upserts = orders.upsert as Entity[];
+  if (upserts.some((o) => o.staffId !== user.id))
+    return "Bạn chỉ được lên đơn đứng tên chính mình.";
+  const oldReceipts = await receiptOrders([
+    ...(receipts.upsert as Entity[]).map((r) => r.id),
+    ...receipts.remove,
+  ]);
+  const receiptLinks = [
+    ...(receipts.upsert as Entity[]).map((r) => r.orderId),
+    ...oldReceipts.values(),
+  ].filter((id): id is number => typeof id === "number");
+  const touched = [...upserts.map((o) => o.id), ...orders.remove, ...receiptLinks];
+  const staff = await orderStaff(touched);
+  const mine = new Set(upserts.map((o) => o.id));
+  // Đơn đã có thì phải là của mình; đơn chưa có (mã mới) chỉ được tạo đứng tên mình, đã kiểm ở trên.
+  for (const id of touched)
+    if (staff.has(id) && staff.get(id) !== user.id)
+      return "Đơn này do nhân viên khác phụ trách nên bạn không sửa được.";
+  for (const id of receiptLinks)
+    if (!staff.has(id) && !mine.has(id)) return "Phiếu thu gắn với một đơn không có trong sổ.";
+  return null;
+}
+
+/**
+ * GET /api/data            → { rev, data, user }; rev = 0 và data = null nếu chưa có sổ.
+ * GET /api/data?since=<n>  → { rev, unchanged: true, user } nếu sổ vẫn ở phiên bản n, để máy khách hỏi nhẹ.
+ * `user` (kèm vai trò và quyền theo mục) luôn kèm theo để quyền mới có hiệu lực ở lần hỏi kế tiếp.
+ */
+export async function GET(req: Request) {
+  try {
+    const { user } = await requireUser(req);
+    const since = Number(new URL(req.url).searchParams.get("since"));
+    if (since > 0) {
+      const rev = await currentRev();
+      if (rev === since) return json({ rev, unchanged: true, user });
+    }
+    const book = await loadBook(
+      user.role,
+      user.permissions.docs !== "none",
+      user.ownOrdersOnly ? user.id : null,
+    );
+    return json({ ...book, user });
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+const SETTING_KEYS = ["shopName", "phone", "address", "lowRolls", "core", "slipNote"] as const;
+
+/**
+ * POST /api/data  { base, meta, tables } → { rev }; 409 nếu `base` không còn là phiên bản hiện tại.
+ * Ngoài chủ xưởng, phần sổ bị đổi phải nằm trong quyền "Sửa" của vai trò (lib/permissions.ts).
+ */
+export async function POST(req: Request) {
+  try {
+    const { user } = await requireUser(req);
+    const commit = parseCommit(await readJson(req));
+    if (user.role !== "owner") {
+      // Tạo sổ lần đầu (đưa dữ liệu mẫu hoặc sổ cũ trong trình duyệt lên) là việc của chủ xưởng.
+      if (commit.base === 0)
+        throw new HttpError(403, "Chỉ chủ xưởng được khởi tạo sổ.", { code: "forbidden" });
+      const now = await currentMeta();
+      const s = commit.meta.settings as unknown as Record<string, unknown>;
+      const tables = (
+        Object.entries(commit.tables) as [Collection, { upsert: unknown[]; remove: unknown[] }][]
+      )
+        .filter(([, c]) => c.upsert.length || c.remove.length)
+        .map(([k]) => k);
+      const rolls = commit.tables.rolls;
+      const upserts = (rolls?.upsert ?? []) as Parameters<typeof rollChanges>[1];
+      const problem = forbiddenChange(user.role, user.permissions, {
+        tables,
+        settings: !!now && SETTING_KEYS.some((k) => s[k] !== now.settings[k]),
+        sample: !!now && commit.meta.sample !== now.sample,
+        rolls: rolls
+          ? rollChanges(
+              (await currentRolls(upserts.map((r) => r.id))) as unknown as Parameters<
+                typeof rollChanges
+              >[0],
+              upserts,
+              rolls.remove.length,
+            )
+          : [],
+      });
+      if (problem) throw new HttpError(403, problem, { code: "forbidden" });
+      const foreign = user.ownOrdersOnly ? await foreignOrderChange(user, commit) : null;
+      if (foreign) throw new HttpError(403, foreign, { code: "forbidden" });
+    }
+    return json({ rev: await commitBook(commit) });
+  } catch (e) {
+    return fail(e);
+  }
+}

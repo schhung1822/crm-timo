@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Sans } from "next/font/google";
-import { AppShell } from "@/components/app/shell";
 import "./globals.css";
 
 const plex = IBM_Plex_Sans({
@@ -27,7 +26,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="vi" className={`${plex.variable} antialiased`}>
       <body className="min-h-dvh font-sans">
-        <AppShell>{children}</AppShell>
+        {children}
       </body>
     </html>
   );

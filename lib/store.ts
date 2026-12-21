@@ -1,17 +1,27 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import type { SessionUser } from "./account";
+import { ApiError, asJson, call } from "./api";
 import { addSampleDocs } from "./docs";
+import { readLegacy, retireLegacy, uploadLegacyMedia } from "./legacy";
 import { upgradeOrder } from "./orders";
+import { forbiddenChange, rollChanges, sectionInfo, sectionOfPath } from "./permissions";
 import { addSampleOrders, emptyData, sampleData } from "./sample";
+import { installAuthRedirects } from "./session";
+import { diff, emptySnapshot, snapshotOf, type Collection, type Snapshot } from "./sync";
 import { toast } from "./toast";
 import type { Data } from "./types";
 
-// Giữ khoá cũ để sổ đã lưu trước khi đổi tên vẫn mở được.
-const KEY = "thoi-kho-v1";
+/**
+ * Sổ nằm trong Postgres, nhưng mọi nghiệp vụ vẫn chạy ngay trong trình duyệt trên một bản nháp của
+ * `Data` (xem lib/actions.ts). Mỗi lần `mutate`, màn hình đổi ngay, rồi phần thay đổi được gửi lên máy
+ * chủ trong nền. Máy chủ chỉ nhận nếu sổ chưa bị ai khác sửa (so theo phiên bản `rev`).
+ *
+ * `role` lấy từ tài khoản đang đăng nhập (máy chủ gửi kèm mỗi lần đọc sổ), không nằm trong sổ.
+ */
 
-let cache: Data | null = null;
-const listeners = new Set<() => void>();
+const POLL_MS = 15_000;
 
 export function isData(x: unknown): x is Data {
   const d = x as Data | null;
@@ -56,60 +66,290 @@ export function upgrade(old: Data): Data {
   return d;
 }
 
-function persist(d: Data) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(d));
-  } catch {
-    toast("Trình duyệt không lưu được dữ liệu. Hãy tải bản sao lưu ngay.", "error");
+// ---------------------------------------------------------------------------
+// Trạng thái
+// ---------------------------------------------------------------------------
+
+type Phase = { status: "loading" | "ready" | "error"; error: string };
+
+let cache: Data | null = null;
+/** Những gì máy chủ đang có, để biết phải gửi gì */
+let synced = emptySnapshot();
+/** Phiên bản của sổ trên máy chủ mà `synced` tương ứng */
+let rev = 0;
+let phase: Phase = { status: "loading", error: "" };
+/** Người đang đăng nhập, theo lần đọc sổ gần nhất */
+let user: SessionUser | null = null;
+/** Có thay đổi chưa lên máy chủ */
+let pending = false;
+let offline = false;
+let started = false;
+const listeners = new Set<() => void>();
+
+const emit = () => listeners.forEach((fn) => fn());
+
+function setPhase(status: Phase["status"], error = "") {
+  phase = { status, error };
+  emit();
+}
+
+/** Ghi nhận người dùng máy chủ báo về; vai trò đổi thì màn hình đổi theo. */
+function setUser(next: SessionUser | undefined) {
+  if (!next) return;
+  const changed = JSON.stringify(user) !== JSON.stringify(next);
+  user = next;
+  if (cache && cache.role !== next.role) cache = { ...cache, role: next.role };
+  if (changed) emit();
+}
+
+/** Dùng bản sổ từ máy chủ làm bản hiện tại. */
+function adopt(nextRev: number, data: Data) {
+  cache = { ...data, role: user?.role ?? data.role };
+  synced = snapshotOf(cache);
+  rev = nextRev;
+  pending = false;
+}
+
+// ---------------------------------------------------------------------------
+// Nói chuyện với máy chủ
+// ---------------------------------------------------------------------------
+
+type Book = { rev: number; data?: Data | null; unchanged?: boolean; user?: SessionUser };
+
+const fetchBook = async (since = 0): Promise<Book> =>
+  (await call(since ? `/api/data?since=${since}` : "/api/data")).json();
+
+/** Gửi phần thay đổi của `d` so với máy chủ. Trả về false nếu không có gì để gửi; ném lỗi nếu máy chủ từ chối. */
+async function send(d: Data) {
+  const next = snapshotOf(d);
+  const change = diff(synced, next, d);
+  if (!change) return false;
+  const res = await call("/api/data", { method: "POST", ...asJson({ base: rev, ...change }) });
+  rev = (await res.json()).rev;
+  synced = next;
+  return true;
+}
+
+let flushing: Promise<void> | null = null;
+let again = false;
+let scheduled = false;
+
+/** Gom các lần `mutate` liền nhau trong cùng một lượt chạy thành một lần gửi. */
+function schedule() {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    void flush();
+  });
+}
+
+function flush(): Promise<void> {
+  if (flushing) {
+    again = true;
+    return flushing;
+  }
+  flushing = (async () => {
+    try {
+      do {
+        again = false;
+        if (cache) await send(cache);
+      } while (again);
+      // Không có chữ `await` nào giữa vòng lặp trên và dòng này, nên chưa có thay đổi nào lọt vào giữa.
+      pending = false;
+      offline = false;
+    } catch (e) {
+      await onSendFailed(e);
+    } finally {
+      flushing = null;
+    }
+  })();
+  return flushing;
+}
+
+async function onSendFailed(e: unknown) {
+  // Máy chủ đã xem và từ chối: bản trên màn hình sai lệch với sổ thật, nên bỏ nó và tải lại sổ.
+  if (e instanceof ApiError && [400, 403, 409, 413, 422].includes(e.status)) {
+    toast(
+      e.status === 409
+        ? "Sổ vừa được sửa từ nơi khác nên thao tác vừa rồi chưa được lưu. Đã tải lại sổ mới, hãy làm lại."
+        : `Không lưu được: ${e.message} Đã tải lại sổ từ máy chủ.`,
+      "error",
+    );
+    pending = false;
+    await load();
+    return;
+  }
+  // Mất mạng hay máy chủ lỗi tạm: giữ thay đổi trên màn hình và thử lại sau.
+  pending = true;
+  if (!offline) {
+    offline = true;
+    toast("Chưa lưu được lên máy chủ. Thay đổi vẫn còn trên màn hình và sẽ được thử lại.", "error");
   }
 }
 
-function read(): Data {
-  if (cache) return cache;
-  let raw: string | null = null;
+/** Sổ trên máy chủ chưa có: chuyển sổ cũ trong trình duyệt lên, hoặc bắt đầu bằng dữ liệu mẫu. */
+async function bootstrap() {
+  // Chỉ chủ xưởng được tạo sổ; người khác đăng nhập trước thì chờ, tránh đưa dữ liệu mẫu đè lên sổ thật chưa kịp chuyển.
+  if (user?.role !== "owner")
+    throw new Error(
+      "Sổ chưa có dữ liệu. Hãy nhờ chủ xưởng đăng nhập trước để khởi tạo, rồi bấm Thử lại.",
+    );
+  const raw = readLegacy();
+  let old: Data | null = null;
   try {
-    raw = localStorage.getItem(KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (isData(parsed)) return (cache = upgrade(parsed));
+    if (isData(parsed)) old = upgrade(parsed);
   } catch {
-    // Dữ liệu hỏng: giữ lại bản gốc ở dưới rồi bắt đầu sổ trống.
+    // Sổ cũ hỏng: bỏ qua, không đụng tới bản gốc.
   }
-  if (raw) {
-    try {
-      localStorage.setItem(`${KEY}-hong`, raw);
-    } catch {}
-    return (cache = emptyData());
+  const first = old ?? sampleData();
+  synced = emptySnapshot();
+  rev = 0;
+  try {
+    // Ảnh và tệp lên trước để sổ không bao giờ trỏ vào ảnh chưa có.
+    if (old) await uploadLegacyMedia();
+    await send(first);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) {
+      // Máy khác vừa tạo sổ trước ta một chút: dùng sổ đó.
+      const book = await fetchBook();
+      if (book.data) return adopt(book.rev, book.data);
+    }
+    throw e;
   }
-  cache = sampleData();
-  persist(cache);
-  return cache;
+  // Chỉ đưa sổ ra màn hình khi máy chủ đã nhận, để mọi thao tác sau đó đều dựa trên sổ đã có ở máy chủ.
+  cache = { ...first, role: user.role };
+  if (old && raw) retireLegacy(raw);
+}
+
+async function load() {
+  try {
+    const book = await fetchBook();
+    setUser(book.user);
+    if (book.data) adopt(book.rev, book.data);
+    else await bootstrap();
+    offline = false;
+    setPhase("ready");
+  } catch (e) {
+    // Hết phiên hoặc bị buộc đổi mật khẩu: trang đang được chuyển đi (xem installAuthRedirects), không báo lỗi.
+    if (e instanceof ApiError && (e.status === 401 || e.body.code === "must_change_password"))
+      return;
+    const message = e instanceof Error ? e.message : "Không đọc được sổ từ máy chủ.";
+    // Đang dùng dở thì giữ nguyên màn hình, chỉ báo lỗi.
+    if (cache) toast(message, "error");
+    else setPhase("error", message);
+  }
+}
+
+/** Những gì quyết định máy chủ gửi phần nào của sổ cho người này. */
+const scopeOf = (u: SessionUser | null) =>
+  u ? `${u.role}|${u.permissions.docs !== "none"}|${u.ownOrdersOnly}` : "";
+
+/** Hỏi nhẹ xem máy khác có sửa sổ không, có thì lấy bản mới. */
+async function refresh() {
+  if (phase.status !== "ready" || pending || flushing) return;
+  try {
+    const scopeBefore = scopeOf(user);
+    let book = await fetchBook(rev);
+    setUser(book.user);
+    // Máy chủ gửi phần sổ tuỳ người xem (tài liệu theo vai trò, đơn của riêng mình…): phạm vi đó đổi
+    // thì sổ gửi về khác đi dù phiên bản không đổi, nên lấy lại cả sổ.
+    if (book.unchanged && scopeBefore && scopeOf(user) !== scopeBefore) book = await fetchBook();
+    // Trong lúc chờ mà người dùng đã sửa thì giữ bản của họ.
+    if (pending || flushing) return;
+    if (book.data) {
+      adopt(book.rev, book.data);
+      emit();
+    } else if (!book.unchanged) {
+      // Sổ trên máy chủ đã bị xoá (ví dụ db:reset): làm lại từ đầu.
+      await load();
+    }
+  } catch {
+    // Mạng chập chờn: lần hỏi sau sẽ lấy.
+  }
+}
+
+function start() {
+  if (started) return;
+  started = true;
+  installAuthRedirects();
+  void load();
+  const tick = () => {
+    if (pending) schedule();
+    else if (document.visibilityState === "visible") void refresh();
+  };
+  setInterval(tick, POLL_MS);
+  window.addEventListener("focus", tick);
+  window.addEventListener("online", tick);
+  document.addEventListener("visibilitychange", tick);
+  window.addEventListener("beforeunload", (e) => {
+    if (!pending) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
 }
 
 function subscribe(fn: () => void) {
   listeners.add(fn);
-  // Tab khác vừa ghi: bỏ bản đang giữ để không ghi đè dữ liệu mới.
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== KEY && e.key !== null) return;
-    cache = null;
-    fn();
-  };
-  window.addEventListener("storage", onStorage);
+  start();
   return () => {
     listeners.delete(fn);
-    window.removeEventListener("storage", onStorage);
   };
 }
 
+// ---------------------------------------------------------------------------
+// Giao diện cho phần còn lại của ứng dụng
+// ---------------------------------------------------------------------------
+
 export function replaceData(next: Data) {
-  cache = next;
-  persist(next);
-  listeners.forEach((fn) => fn());
+  // Vai trò do tài khoản quyết định, không thay được từ bản sao lưu hay từ màn hình.
+  cache = user && next.role !== user.role ? { ...next, role: user.role } : next;
+  pending = true;
+  emit();
+  schedule();
 }
 
-/** Chạy một nghiệp vụ trên bản sao; có lỗi thì dữ liệu giữ nguyên. */
+// Ảnh chụp của bản đang hiện, để so nhanh xem một nghiệp vụ đổi những bảng nào.
+const snapshots = new WeakMap<Data, Snapshot>();
+function snapshotFor(d: Data) {
+  let s = snapshots.get(d);
+  if (!s) snapshots.set(d, (s = snapshotOf(d)));
+  return s;
+}
+
+/**
+ * Chặn ngay trên màn hình những thay đổi vượt quyền (máy chủ cũng kiểm lại y như vậy):
+ * ở trang chỉ được xem thì không đổi được gì; ở đâu cũng chỉ được ghi vào phần mình có quyền "Sửa".
+ */
+function checkPermission(before: Data, after: Data) {
+  if (!user || user.role === "owner") return;
+  const change = diff(snapshotFor(before), snapshotOf(after), after);
+  if (!change) return;
+  const section = sectionOfPath(location.pathname);
+  if (section && sectionInfo(section).editable && user.permissions[section] !== "edit")
+    throw new Error(`Bạn chỉ có quyền xem mục ${sectionInfo(section).label}.`);
+  const problem = forbiddenChange(user.role, user.permissions, {
+    tables: Object.keys(change.tables) as Collection[],
+    settings: JSON.stringify(before.settings) !== JSON.stringify(after.settings),
+    sample: before.sample !== after.sample,
+    rolls: change.tables.rolls
+      ? rollChanges(
+          new Map(before.rolls.map((r) => [r.id, r])),
+          change.tables.rolls.upsert as Data["rolls"],
+          change.tables.rolls.remove.length,
+        )
+      : [],
+  });
+  if (problem) throw new Error(problem);
+}
+
+/** Chạy một nghiệp vụ trên bản sao; có lỗi (kể cả không đủ quyền) thì dữ liệu giữ nguyên. */
 export function mutate<T>(fn: (draft: Data) => T): T {
-  const draft = structuredClone(read());
+  if (!cache) throw new Error("Sổ chưa tải xong.");
+  const draft = structuredClone(cache);
   const result = fn(draft);
+  checkPermission(cache, draft);
   replaceData(draft);
   return result;
 }
@@ -123,11 +363,37 @@ export function attempt<T>(fn: (draft: Data) => T): T | undefined {
   }
 }
 
-/** null khi dựng trên máy chủ, vì dữ liệu chỉ có trong trình duyệt. */
-export const useMaybeData = () => useSyncExternalStore(subscribe, read, () => null);
+/** null khi dựng trên máy chủ hoặc khi chưa tải xong sổ. */
+export const useMaybeData = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => cache,
+    () => null,
+  );
 
 export function useData(): Data {
   const d = useMaybeData();
   if (!d) throw new Error("useData chỉ dùng được bên trong AppShell");
   return d;
+}
+
+/** Tình trạng tải sổ lần đầu, để màn hình báo lỗi khi không nối được máy chủ. */
+export const useStoreStatus = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => phase,
+    () => phase,
+  );
+
+/** Người đang đăng nhập; null khi chưa đọc được. */
+export const useSessionUser = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => user,
+    () => null,
+  );
+
+export function reloadData() {
+  setPhase("loading");
+  void load();
 }

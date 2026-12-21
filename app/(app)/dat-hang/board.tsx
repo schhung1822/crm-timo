@@ -1,0 +1,242 @@
+"use client";
+
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { cn } from "cn";
+import { ArrowRightIcon, ImagesIcon, PlusIcon } from "lucide-react";
+import { useReadOnly } from "@/components/app/access";
+import { Button } from "@/components/ui/button";
+import { date, money, num } from "@/lib/format";
+import {
+  heldRolls,
+  isWaiting,
+  movedAt,
+  nextStage,
+  orderLineText,
+  orderReady,
+  STAGES,
+} from "@/lib/orders";
+import { useOrderStaff } from "@/lib/staff";
+import { useData } from "@/lib/store";
+import type { Order, Stage } from "@/lib/types";
+import { LabelChips } from "./labels";
+import { Photo } from "./photos";
+import { useCardDrag } from "./use-card-drag";
+
+const STEP = 20;
+
+export function Board({
+  orders,
+  onOpen,
+  onMove,
+  onAdd,
+}: {
+  orders: Order[];
+  onOpen: (id: number) => void;
+  onMove: (id: number, stage: Stage) => void;
+  onAdd: (stage: Stage) => void;
+}) {
+  const data = useData();
+  const { board, ghost, drag, over, start } = useCardDrag(onMove);
+  // Chỉ được xem: không kéo thả, không chuyển bước, không thêm đơn.
+  const readOnly = useReadOnly();
+  const staffOf = useOrderStaff();
+  /** Nhãn nhỏ trên thẻ: hàng của đơn đã nằm trong kho, hoặc kho có sẵn nên khỏi đặt. */
+  const stockNote = (o: Order) => {
+    const held = heldRolls(data, o.id).length;
+    if (held) return `Trong kho ${held} cây`;
+    return isWaiting(o) && orderReady(data, o) ? "Kho có sẵn" : undefined;
+  };
+  const [limits, setLimits] = useState<Partial<Record<Stage, number>>>({});
+  const dragged = drag && orders.find((o) => o.id === drag.id);
+
+  return (
+    <>
+      <div
+        ref={board}
+        className={cn(
+          "-mx-4 flex h-[calc(100dvh-12.25rem-env(safe-area-inset-top))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
+          !drag && "max-md:snap-x max-md:snap-mandatory",
+        )}
+      >
+        {STAGES.map((stage) => {
+          const cards = orders
+            .filter((o) => o.stage === stage.id)
+            .sort((a, b) => movedAt(b).localeCompare(movedAt(a)) || b.id - a.id);
+          const limit = limits[stage.id] ?? STEP;
+          return (
+            <section
+              key={stage.id}
+              data-stage={stage.id}
+              aria-label={stage.label}
+              className={cn(
+                "flex w-[82vw] max-w-80 shrink-0 snap-center flex-col rounded-xl bg-secondary/70 md:w-auto md:max-w-none md:min-w-68 md:flex-1 md:basis-0",
+                drag && over === stage.id && "bg-secondary ring-2 ring-primary ring-inset",
+              )}
+            >
+              <header className="flex items-center gap-2 py-2 pr-2 pl-4">
+                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{stage.label}</h2>
+                <span className="text-sm text-muted-foreground">{cards.length}</span>
+                {!readOnly && (
+                  <Button
+                    variant="ghost"
+                    size="icon-lg"
+                    aria-label={`Thêm đơn vào ${stage.label}`}
+                    onClick={() => onAdd(stage.id)}
+                  >
+                    <PlusIcon />
+                  </Button>
+                )}
+              </header>
+              <ul className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-y-contain px-2 pb-2">
+                {cards.slice(0, limit).map((o) => (
+                  <li key={o.id}>
+                    <Card
+                      order={o}
+                      stock={stockNote(o)}
+                      staff={staffOf(o)}
+                      onOpen={() => onOpen(o.id)}
+                      onMove={readOnly ? undefined : (to) => onMove(o.id, to)}
+                      onPointerDown={readOnly ? undefined : (e) => start(e, o.id, o.stage)}
+                      className={cn(drag?.id === o.id && "opacity-35")}
+                    />
+                  </li>
+                ))}
+                {cards.length === 0 && (
+                  <li className="px-2 py-6 text-center text-sm text-muted-foreground">
+                    Chưa có đơn nào
+                  </li>
+                )}
+                {cards.length > limit && (
+                  <li>
+                    <Button
+                      variant="ghost"
+                      size="lg"
+                      className="w-full"
+                      onClick={() => setLimits({ ...limits, [stage.id]: limit + STEP })}
+                    >
+                      Xem thêm {Math.min(STEP, cards.length - limit)} đơn
+                    </Button>
+                  </li>
+                )}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+      {drag &&
+        dragged &&
+        createPortal(
+          <div
+            ref={ghost}
+            aria-hidden
+            className="pointer-events-none fixed top-0 left-0 z-50 rounded-xl shadow-xl"
+            style={{ width: drag.width, transform: `translate(${drag.x}px, ${drag.y}px)` }}
+          >
+            <Card order={dragged} stock={stockNote(dragged)} staff={staffOf(dragged)} />
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+function Card({
+  order: o,
+  stock,
+  className,
+  onOpen,
+  onMove,
+  onPointerDown,
+  staff,
+}: {
+  order: Order;
+  stock?: string;
+  /** Tên người phụ trách; không truyền thì không hiện */
+  staff?: string | null;
+  className?: string;
+  onOpen?: () => void;
+  onMove?: (stage: Stage) => void;
+  onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
+}) {
+  const next = nextStage(o.stage);
+  const shown = o.lines.slice(0, 3);
+  return (
+    <article
+      onPointerDown={onPointerDown}
+      onContextMenu={(e) => {
+        // Nhấn giữ trên điện thoại là để kéo, không mở menu lưu ảnh.
+        if ((e.nativeEvent as PointerEvent).pointerType !== "mouse") e.preventDefault();
+      }}
+      className={cn(
+        "overflow-hidden rounded-xl border bg-card text-sm select-none [-webkit-touch-callout:none]",
+        onPointerDown && "md:cursor-grab",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        onClick={onOpen}
+        className="block w-full text-left outline-none focus-visible:bg-muted md:cursor-[inherit]"
+      >
+        {o.photos[0] && (
+          <Photo
+            id={o.photos[0]}
+            alt={`Ảnh phiếu của ${o.customer}`}
+            className="aspect-[3/2] w-full border-b object-cover"
+          />
+        )}
+        <span className="flex flex-col gap-2 px-3 pt-2.5 pb-2">
+          <LabelChips ids={o.labels} />
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="min-w-0 truncate text-base font-semibold">{o.customer}</span>
+            <span className="shrink-0 text-muted-foreground">{date(o.date).slice(0, 5)}</span>
+          </span>
+          {shown.length > 0 && (
+            <span>
+              {shown.map((l, i) => (
+                <span key={i} className="block truncate">
+                  {orderLineText(l)}
+                </span>
+              ))}
+              {o.lines.length > shown.length && (
+                <span className="block text-muted-foreground">
+                  và {o.lines.length - shown.length} dòng nữa
+                </span>
+              )}
+            </span>
+          )}
+          {stock && (
+            <span className="self-start rounded-md bg-gold/30 px-2 py-0.5 text-xs font-semibold text-navy">
+              {stock}
+            </span>
+          )}
+          {staff && <span className="truncate text-muted-foreground">Phụ trách: {staff}</span>}
+          <span className="flex items-center justify-between gap-2 text-muted-foreground">
+            {o.deposit > 0 ? `Cọc ${money(o.deposit)}` : "Không cọc"}
+            {o.photos.length > 1 && (
+              <span className="flex items-center gap-1">
+                <ImagesIcon className="size-4" aria-hidden />
+                {num(o.photos.length)} ảnh
+              </span>
+            )}
+          </span>
+        </span>
+      </button>
+      {next && onMove && (
+        <div data-no-drag className="px-2 pb-2">
+          <Button
+            variant="secondary"
+            size="lg"
+            className="w-full justify-between"
+            aria-label={`Chuyển ${o.no} sang ${next.label}`}
+            onClick={() => onMove?.(next.id)}
+          >
+            <span className="truncate">Sang {next.label}</span>
+            <ArrowRightIcon />
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}

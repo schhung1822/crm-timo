@@ -54,6 +54,9 @@ export const fold = (s: string) =>
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d");
 
+/** Chỉ giữ chữ số, để so số điện thoại gõ có hay không có dấu cách. */
+export const digits = (s: string) => s.replace(/\D/g, "");
+
 export const matches = (query: string, ...fields: string[]) => {
   const haystack = fold(fields.join(" "));
   return fold(query)

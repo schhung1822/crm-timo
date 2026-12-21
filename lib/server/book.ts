@@ -1,0 +1,528 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import type { PoolClient } from "pg";
+import { COLLECTIONS, type Change, type Commit } from "../sync";
+import { canRead } from "../docs";
+import type { Data, Doc, Order, Role } from "../types";
+import { HttpError, pool, q, transaction } from "./db";
+
+/**
+ * Đọc và ghi toàn bộ sổ (`Data`) vào các bảng Postgres. Mỗi bảng được mô tả đúng một lần ở `TABLES`;
+ * cả đọc lẫn ghi đều sinh SQL từ bản mô tả đó.
+ */
+
+type Row = Record<string, any>;
+type Col = { c: string; t: string; k: string };
+
+const INT = "integer";
+const DBL = "double precision";
+const TXT = "text";
+const DATE = "date";
+const TS = "timestamptz";
+const BOOL = "boolean";
+const TXTS = "text[]";
+
+const camel = (s: string) => s.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());
+const col = (c: string, t: string): Col => ({ c, t, k: camel(c) });
+
+type Child = {
+  table: string;
+  /** Cột trỏ về dòng cha */
+  fk: string;
+  cols: Col[];
+  /** Thứ tự đọc, sau cột `fk` */
+  order: string[];
+  /** Trải phần tử cha thành các dòng con, khoá theo tên thuộc tính JS */
+  rows: (e: Row) => Row[];
+  /** Dựng lại phần con trong phần tử cha từ các dòng đã sắp thứ tự */
+  fill: (e: Row, rows: Row[]) => void;
+};
+
+type Table = { key: string; table: string; cols: Col[]; children: Child[] };
+
+const withoutPosition = (r: Row): Row =>
+  Object.fromEntries(Object.entries(r).filter(([k]) => k !== "position"));
+
+/** Mảng con đơn giản: mỗi phần tử một dòng, giữ thứ tự bằng cột `position`. */
+function list(table: string, fk: string, prop: string, cols: Col[]): Child {
+  return {
+    table,
+    fk,
+    cols: [col("position", INT), ...cols],
+    order: ["position"],
+    rows: (e) => e[prop].map((x: Row, i: number) => ({ ...x, position: i })),
+    fill: (e, rows) => {
+      e[prop] = rows.map(withoutPosition);
+    },
+  };
+}
+
+const TABLES: Table[] = [
+  {
+    key: "customers",
+    table: "customers",
+    cols: [
+      col("id", INT),
+      col("name", TXT),
+      col("phone", TXT),
+      col("address", TXT),
+      col("note", TXT),
+      col("opening", DBL),
+    ],
+    children: [],
+  },
+  {
+    key: "suppliers",
+    table: "suppliers",
+    cols: [col("id", INT), col("name", TXT), col("phone", TXT), col("note", TXT)],
+    children: [],
+  },
+  {
+    key: "labels",
+    table: "labels",
+    cols: [col("id", INT), col("name", TXT), col("hex", TXT)],
+    children: [],
+  },
+  {
+    key: "products",
+    table: "products",
+    cols: [col("id", INT), col("code", TXT), col("fabric", TXT), col("width", TXT), col("photos", TXTS)],
+    children: [list("product_colors", "product_id", "colors", [col("name", TXT), col("hex", TXT)])],
+  },
+  {
+    key: "rolls",
+    table: "rolls",
+    cols: [
+      col("id", INT),
+      col("product_id", INT),
+      col("color", TXT),
+      col("kg", DBL),
+      col("lot", TXT),
+      col("date", DATE),
+      col("slip_id", INT),
+      col("order_id", INT),
+      col("cost", DBL),
+    ],
+    children: [],
+  },
+  {
+    key: "slips",
+    table: "slips",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("customer_id", INT),
+      col("date", DATE),
+      col("total", DBL),
+      col("order_id", INT),
+    ],
+    children: [
+      {
+        ...list("slip_lines", "slip_id", "lines", [
+          col("product_id", INT),
+          col("label", TXT),
+          col("color", TXT),
+          col("price", DBL),
+          col("core", DBL),
+        ]),
+        fill: (e, rows) => {
+          e.lines = rows.map((r) => ({ ...withoutPosition(r), rolls: [] }));
+        },
+      },
+      {
+        table: "slip_line_rolls",
+        fk: "slip_id",
+        cols: [col("line", INT), col("position", INT), col("roll_id", INT), col("kg", DBL)],
+        order: ["line", "position"],
+        rows: (e) =>
+          e.lines.flatMap((l: Row, line: number) =>
+            l.rolls.map((r: Row, position: number) => ({ line, position, rollId: r.rollId, kg: r.kg })),
+          ),
+        fill: (e, rows) => {
+          for (const r of rows) e.lines[r.line].rolls.push({ rollId: r.rollId, kg: r.kg });
+        },
+      },
+    ],
+  },
+  {
+    key: "receipts",
+    table: "receipts",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("customer_id", INT),
+      col("date", DATE),
+      col("amount", DBL),
+      col("method", TXT),
+      col("note", TXT),
+      col("order_id", INT),
+    ],
+    children: [],
+  },
+  {
+    key: "returns",
+    table: "customer_returns",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("customer_id", INT),
+      col("date", DATE),
+      col("slip_id", INT),
+      col("amount", DBL),
+      col("restocked", BOOL),
+      col("note", TXT),
+    ],
+    children: [
+      list("return_items", "return_id", "items", [
+        col("line", INT),
+        col("roll", INT),
+        col("label", TXT),
+        col("color", TXT),
+        col("kg", DBL),
+        col("price", DBL),
+      ]),
+    ],
+  },
+  {
+    key: "imports",
+    table: "imports",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("product_id", INT),
+      col("date", DATE),
+      col("rolls", INT),
+      col("kg", DBL),
+      col("note", TXT),
+    ],
+    children: [],
+  },
+  {
+    key: "orders",
+    table: "orders",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("customer", TXT),
+      col("customer_id", INT),
+      col("supplier_id", INT),
+      col("payer", TXT),
+      col("date", DATE),
+      col("stage", TXT),
+      col("deposit", DBL),
+      col("note", TXT),
+      col("photos", TXTS),
+      col("staff_id", INT),
+    ],
+    children: [
+      list("order_lines", "order_id", "lines", [
+        col("product", TXT),
+        col("color", TXT),
+        col("qty", DBL),
+        col("unit", TXT),
+        col("price", DBL),
+        col("cost", DBL),
+        col("per", TXT),
+        col("actual", DBL),
+      ]),
+      {
+        table: "order_labels",
+        fk: "order_id",
+        cols: [col("position", INT), col("label_id", INT)],
+        order: ["position"],
+        rows: (e) => e.labels.map((labelId: number, position: number) => ({ position, labelId })),
+        fill: (e, rows) => {
+          e.labels = rows.map((r) => r.labelId);
+        },
+      },
+      {
+        table: "order_log",
+        fk: "order_id",
+        cols: [
+          col("position", INT),
+          col("at", TS),
+          col("stage", TXT),
+          col("text", TXT),
+          col("proof", TXT),
+          col("photos", TXTS),
+        ],
+        order: ["position"],
+        rows: (e) => e.log.map((x: Row, position: number) => ({ ...x, position })),
+        // Các trường không có thì bỏ hẳn, đúng như ứng dụng ghi.
+        fill: (e, rows) => {
+          e.log = rows.map(({ at, stage, text, proof, photos }) => ({
+            at,
+            ...(stage != null && { stage }),
+            ...(text != null && { text }),
+            ...(proof != null && { proof }),
+            ...(photos != null && { photos }),
+          }));
+        },
+      },
+    ],
+  },
+  {
+    key: "payments",
+    table: "payments",
+    cols: [
+      col("id", INT),
+      col("no", TXT),
+      col("supplier_id", INT),
+      col("order_id", INT),
+      col("date", DATE),
+      col("amount", DBL),
+      col("source", TXT),
+      col("method", TXT),
+      col("note", TXT),
+    ],
+    children: [],
+  },
+  {
+    key: "docs",
+    table: "docs",
+    cols: [
+      col("id", INT),
+      col("name", TXT),
+      col("note", TXT),
+      col("file_name", TXT),
+      col("type", TXT),
+      col("size", INT),
+      col("file_id", TXT),
+      col("shared", BOOL),
+      col("roles", TXTS),
+      col("date", DATE),
+    ],
+    children: [],
+  },
+];
+
+// ---------------------------------------------------------------------------
+// SQL sinh từ bản mô tả
+// ---------------------------------------------------------------------------
+
+/** Cột ngày và giờ đọc ra đúng dạng chuỗi mà ứng dụng dùng: "2026-12-18" và ISO có mili giây. */
+function pick(c: Col) {
+  const name = q(c.c);
+  const expr =
+    c.t === DATE
+      ? `${name}::text`
+      : c.t === TS
+        ? `to_char(${name} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+        : name;
+  return `${expr} AS ${q(c.k)}`;
+}
+
+const names = (cols: Col[]) => cols.map((c) => q(c.c)).join(", ");
+const recordset = (cols: Col[]) => cols.map((c) => `${q(c.c)} ${c.t}`).join(", ");
+const toRow = (cols: Col[], e: Row): Row => Object.fromEntries(cols.map((c) => [c.c, e[c.k]]));
+
+/** Nhận một mảng JSON làm tham số $1 và chèn từng phần tử thành một dòng. */
+const insertSql = (table: string, cols: Col[]) =>
+  `INSERT INTO ${q(table)} (${names(cols)}) SELECT ${names(cols)} FROM jsonb_to_recordset($1::jsonb) AS x(${recordset(cols)})`;
+
+const upsertSql = (table: string, cols: Col[]) =>
+  `${insertSql(table, cols)} ON CONFLICT (id) DO UPDATE SET ${cols
+    .filter((c) => c.c !== "id")
+    .map((c) => `${q(c.c)} = EXCLUDED.${q(c.c)}`)
+    .join(", ")}`;
+
+// ---------------------------------------------------------------------------
+// Đọc
+// ---------------------------------------------------------------------------
+
+async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
+  const roots: Row[] = (
+    await db.query(`SELECT ${t.cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
+  ).rows;
+  for (const ch of t.children) {
+    const { rows } = await db.query(
+      `SELECT ${q(ch.fk)} AS "__parent", ${ch.cols.map(pick).join(", ")} FROM ${q(ch.table)} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
+    );
+    const groups = new Map<number, Row[]>();
+    for (const { __parent, ...rest } of rows) {
+      const group = groups.get(__parent);
+      if (group) group.push(rest);
+      else groups.set(__parent, [rest]);
+    }
+    for (const e of roots) ch.fill(e, groups.get(e.id) ?? []);
+  }
+  return roots;
+}
+
+const SEQ = ["id", "slip", "receipt", "ret", "import", "order", "payment"] as const;
+
+/** Cờ dữ liệu mẫu và thông tin cơ sở đang lưu, để biết một lần lưu có đổi chúng không. */
+export async function currentMeta(): Promise<{ sample: boolean; settings: Record<string, unknown> } | null> {
+  const state = (await pool().query("SELECT sample FROM app_state")).rows[0];
+  if (!state) return null;
+  const settings = (
+    await pool().query(
+      `SELECT shop_name AS "shopName", phone, address, low_rolls AS "lowRolls", core, slip_note AS "slipNote" FROM settings`,
+    )
+  ).rows[0];
+  return { sample: state.sample, settings: settings ?? {} };
+}
+
+/** Các cây đang lưu theo mã, để biết một lần lưu đổi gì trên từng cây (xem `rollChanges`). */
+export async function currentRolls(ids: number[]): Promise<Map<number, Row>> {
+  if (!ids.length) return new Map();
+  const t = TABLES.find((x) => x.key === "rolls")!;
+  const { rows } = await pool().query(
+    `SELECT ${t.cols.map(pick).join(", ")} FROM rolls WHERE id = ANY($1::int[])`,
+    [ids],
+  );
+  return new Map(rows.map((r: Row) => [r.id as number, r]));
+}
+
+/** Phiên bản hiện tại của sổ; 0 nếu chưa có sổ nào. */
+export async function currentRev(): Promise<number> {
+  const { rows } = await pool().query("SELECT rev FROM app_state");
+  return rows[0]?.rev ?? 0;
+}
+
+/**
+ * Cả sổ cùng phiên bản, đọc trong một ảnh chụp nhất quán. `data` là null nếu chưa có sổ.
+ * Tài liệu chỉ gồm những cái `role` được đọc: máy khách không nhận được tài liệu mình không có quyền xem.
+ * `docs = false` (vai trò không được vào mục Tài liệu) thì không gửi tài liệu nào.
+ * `staffId` khác null (nhân viên chỉ được xem đơn của mình) thì chỉ gửi những đơn người đó phụ trách.
+ */
+export async function loadBook(
+  role: Role,
+  docs = true,
+  staffId: number | null = null,
+): Promise<{ rev: number; data: Data | null }> {
+  return transaction(
+    async (db) => {
+      const state = (await db.query("SELECT * FROM app_state")).rows[0];
+      if (!state) return { rev: 0, data: null };
+      const settings = (
+        await db.query(
+          `SELECT shop_name AS "shopName", phone, address, low_rolls AS "lowRolls", core, slip_note AS "slipNote" FROM settings`,
+        )
+      ).rows[0];
+      const data: Row = {
+        version: 1,
+        sample: state.sample,
+        seq: Object.fromEntries(SEQ.map((k) => [k, state[`seq_${k}`]])),
+        settings,
+        // Vai trò theo tài khoản đang đăng nhập, không lưu trong sổ.
+        role,
+      };
+      for (const t of TABLES) data[t.key] = await readTable(db, t);
+      data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, role)) : [];
+      if (staffId !== null) data.orders = (data.orders as Order[]).filter((o) => o.staffId === staffId);
+      return { rev: state.rev as number, data: data as Data };
+    },
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Ghi
+// ---------------------------------------------------------------------------
+
+const isObject = (x: unknown): x is Row => !!x && typeof x === "object" && !Array.isArray(x);
+const isInt = (x: unknown) => Number.isInteger(x);
+
+/** Kiểm tra hình dạng yêu cầu lưu; nội dung từng dòng do các ràng buộc của DB giữ. */
+export function parseCommit(x: unknown): Commit {
+  const bad = (what: string) => new HttpError(400, `Yêu cầu lưu không hợp lệ: ${what}.`);
+  if (!isObject(x) || !isInt(x.base) || x.base < 0) throw bad("thiếu phiên bản");
+  const { meta, tables = {} } = x;
+  if (
+    !isObject(meta) ||
+    typeof meta.sample !== "boolean" ||
+    !isObject(meta.seq) ||
+    !SEQ.every((k) => isInt(meta.seq[k])) ||
+    !isObject(meta.settings)
+  )
+    throw bad("thiếu thông tin chung");
+  const s = meta.settings;
+  if (
+    ![s.shopName, s.phone, s.address, s.slipNote].every((v) => typeof v === "string") ||
+    !isInt(s.lowRolls) ||
+    typeof s.core !== "number"
+  )
+    throw bad("thông tin cơ sở sai");
+  if (!isObject(tables)) throw bad("bảng thay đổi sai");
+  for (const [key, change] of Object.entries(tables)) {
+    if (!(COLLECTIONS as readonly string[]).includes(key)) throw bad(`không có bảng ${key}`);
+    if (
+      !isObject(change) ||
+      !Array.isArray(change.upsert) ||
+      !change.upsert.every((e: unknown) => isObject(e) && isInt(e.id)) ||
+      !Array.isArray(change.remove) ||
+      !change.remove.every(isInt)
+    )
+      throw bad(`bảng ${key} sai`);
+  }
+  return x as unknown as Commit;
+}
+
+/**
+ * Ghi các thay đổi nếu `base` vẫn là phiên bản hiện tại, trả về phiên bản mới.
+ * `base = 0` nghĩa là tạo sổ lần đầu. Ai đã lưu trước thì ném 409.
+ */
+export async function commitBook({ base, meta, tables }: Commit): Promise<number> {
+  const conflict = async () => new HttpError(409, "Sổ vừa được lưu từ nơi khác.", { rev: await currentRev() });
+  return transaction(async (db) => {
+    const seq = SEQ.map((k) => meta.seq[k]);
+    let rev: number;
+    if (base === 0) {
+      const made = await db.query(
+        `INSERT INTO app_state (rev, sample, ${SEQ.map((k) => `seq_${k}`).join(", ")})
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING RETURNING rev`,
+        [meta.sample, ...seq],
+      );
+      if (!made.rowCount) throw await conflict();
+      rev = 1;
+    } else {
+      // Khoá dòng trạng thái: hai lần lưu cùng lúc sẽ xếp hàng, lần sau thấy phiên bản đã đổi.
+      const row = (await db.query("SELECT rev FROM app_state FOR UPDATE")).rows[0];
+      if (!row || row.rev !== base) throw await conflict();
+      rev = base + 1;
+      await db.query(
+        `UPDATE app_state SET rev = $1, sample = $2, ${SEQ.map((k, i) => `seq_${k} = $${i + 3}`).join(", ")}, updated_at = now()`,
+        [rev, meta.sample, ...seq],
+      );
+    }
+
+    const s = meta.settings;
+    await db.query(
+      `INSERT INTO settings (shop_name, phone, address, low_rolls, core, slip_note) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET shop_name = EXCLUDED.shop_name, phone = EXCLUDED.phone, address = EXCLUDED.address,
+         low_rolls = EXCLUDED.low_rolls, core = EXCLUDED.core, slip_note = EXCLUDED.slip_note`,
+      [s.shopName, s.phone, s.address, s.lowRolls, s.core, s.slipNote],
+    );
+
+    for (const t of TABLES) {
+      const change = (tables as Record<string, Change | undefined>)[t.key];
+      if (!change) continue;
+      const upsert = change.upsert as Row[];
+      // Xoá dòng cha thì dòng con đi theo (ON DELETE CASCADE).
+      if (change.remove.length)
+        await db.query(`DELETE FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [change.remove]);
+      if (!upsert.length) continue;
+      await db.query(upsertSql(t.table, t.cols), [JSON.stringify(upsert.map((e) => toRow(t.cols, e)))]);
+      // Phần con của dòng đã sửa được ghi lại từ đầu.
+      const ids = upsert.map((e) => e.id);
+      for (const ch of [...t.children].reverse())
+        await db.query(`DELETE FROM ${q(ch.table)} WHERE ${q(ch.fk)} = ANY($1::int[])`, [ids]);
+      for (const ch of t.children) {
+        const rows = upsert.flatMap((e) =>
+          ch.rows(e).map((r) => ({ ...toRow(ch.cols, r), [ch.fk]: e.id })),
+        );
+        if (rows.length)
+          await db.query(insertSql(ch.table, [col(ch.fk, INT), ...ch.cols]), [JSON.stringify(rows)]);
+      }
+    }
+    // Đổi tên khách thì tên trên mọi đơn của khách đổi theo, kể cả đơn người sửa không được xem.
+    const renamed = (tables.customers?.upsert ?? []).map((c) => c.id);
+    if (renamed.length)
+      await db.query(
+        `UPDATE orders o SET customer = c.name FROM customers c
+          WHERE o.customer_id = c.id AND c.id = ANY($1::int[]) AND o.customer IS DISTINCT FROM c.name`,
+        [renamed],
+      );
+    return rev;
+  });
+}

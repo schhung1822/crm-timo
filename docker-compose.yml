@@ -1,0 +1,27 @@
+# Cơ sở dữ liệu cho môi trường phát triển. Chạy: npm run db:up
+name: crm-timo
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: crm-timo-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-timo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-timo_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-timo}
+      TZ: Asia/Ho_Chi_Minh
+      PGTZ: Asia/Ho_Chi_Minh
+    ports:
+      # Chỉ mở cho chính máy này, không mở ra mạng LAN.
+      - "127.0.0.1:${DB_PORT:-5435}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

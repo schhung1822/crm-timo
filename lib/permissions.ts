@@ -1,0 +1,350 @@
+import type { Collection } from "./sync";
+import type { Role } from "./types";
+
+/**
+ * Phân quyền theo mục: mỗi vai trò (trừ chủ xưởng, luôn toàn quyền) có một mức cho từng mục của ứng dụng.
+ *   - "none": không thấy mục trong menu, mở trang thì báo không có quyền
+ *   - "view": xem được, không thêm/sửa/xoá được gì ở trang đó
+ *   - "edit": làm được các việc của mục đó
+ *
+ * Dùng chung cho trình duyệt và máy chủ. Máy chủ kiểm tra lại mỗi lần lưu: phần sổ bị thay đổi phải nằm
+ * trong các bảng mà vai trò được ghi (xem WRITES), nên sửa giao diện hay gọi thẳng API cũng không vượt quyền.
+ */
+
+export type Level = "none" | "view" | "edit";
+export const LEVELS: Level[] = ["none", "view", "edit"];
+export const LEVEL_LABEL: Record<Level, string> = {
+  none: "Không",
+  view: "Xem",
+  edit: "Sửa",
+};
+
+export type Section =
+  | "today"
+  | "orders"
+  | "stock"
+  | "export"
+  | "import"
+  | "debt"
+  | "customers"
+  | "suppliers"
+  | "docs"
+  | "reports"
+  | "settings";
+
+type SectionInfo = {
+  key: Section;
+  label: string;
+  href: string;
+  /** Mô tả ngắn cho trang cài đặt quyền */
+  hint: string;
+  /** Mục chỉ để xem (không có thao tác ghi riêng) thì không có mức "Sửa" */
+  editable: boolean;
+};
+
+export const SECTIONS: SectionInfo[] = [
+  {
+    key: "today",
+    label: "Hôm nay",
+    href: "/",
+    hint: "Việc cần làm trong ngày.",
+    editable: false,
+  },
+  {
+    key: "orders",
+    label: "Đặt hàng",
+    href: "/dat-hang",
+    hint: "Lên đơn, chuyển bước, nhận hàng về kho, thu cọc, ảnh xác minh, nhãn.",
+    editable: true,
+  },
+  {
+    key: "stock",
+    label: "Tồn kho",
+    href: "/ton-kho",
+    hint: "Sửa ký, lô, xoá cây, ảnh mã hàng.",
+    editable: true,
+  },
+  {
+    key: "export",
+    label: "Xuất kho",
+    href: "/xuat-kho",
+    hint: "Lập phiếu xuất (kể cả xuất theo đơn), thêm khách mới ngay lúc xuất.",
+    editable: true,
+  },
+  {
+    key: "import",
+    label: "Nhập kho",
+    href: "/nhap-kho",
+    hint: "Nhập cây mới vào kho.",
+    editable: true,
+  },
+  {
+    key: "debt",
+    label: "Công nợ",
+    href: "/cong-no",
+    hint: "Thu tiền khách, nhận trả hàng.",
+    editable: true,
+  },
+  {
+    key: "customers",
+    label: "Khách hàng",
+    href: "/khach-hang",
+    hint: "Thêm, sửa, xoá khách.",
+    editable: true,
+  },
+  {
+    key: "suppliers",
+    label: "Nhà cung cấp",
+    href: "/nha-cung-cap",
+    hint: "Thêm, sửa nhà cung cấp, trả tiền nhà cung cấp.",
+    editable: true,
+  },
+  {
+    key: "docs",
+    label: "Tài liệu",
+    href: "/tai-lieu",
+    hint: "Xem tài liệu được chia sẻ cho vai trò. Tải lên và phân quyền tài liệu luôn chỉ chủ xưởng.",
+    editable: false,
+  },
+  {
+    key: "reports",
+    label: "Báo cáo",
+    href: "/bao-cao",
+    hint: "Doanh thu, lãi, biểu đồ.",
+    editable: false,
+  },
+  {
+    key: "settings",
+    label: "Cài đặt",
+    href: "/cai-dat",
+    hint: "Thông tin cơ sở in trên phiếu, mức báo sắp hết, trừ lõi. Sao lưu/khôi phục luôn chỉ chủ xưởng.",
+    editable: true,
+  },
+];
+
+export const SECTION_KEYS = SECTIONS.map((s) => s.key);
+const INFO = Object.fromEntries(SECTIONS.map((s) => [s.key, s])) as Record<Section, SectionInfo>;
+export const sectionInfo = (s: Section) => INFO[s];
+
+export type Permissions = Record<Section, Level>;
+/** Các vai trò cài được quyền; chủ xưởng luôn toàn quyền. */
+export type ManagedRole = Exclude<Role, "owner">;
+export const MANAGED_ROLES: ManagedRole[] = ["accountant", "warehouse", "sales"];
+
+const all = (level: Level) =>
+  Object.fromEntries(SECTION_KEYS.map((k) => [k, level])) as Permissions;
+export const FULL: Permissions = all("edit");
+
+/** Mặc định khi chủ xưởng chưa chỉnh gì. */
+export const DEFAULTS: Record<ManagedRole, Permissions> = {
+  accountant: {
+    today: "view",
+    orders: "view",
+    stock: "view",
+    export: "view",
+    import: "view",
+    debt: "edit",
+    customers: "edit",
+    suppliers: "edit",
+    docs: "view",
+    reports: "view",
+    settings: "view",
+  },
+  warehouse: {
+    today: "view",
+    orders: "view",
+    stock: "edit",
+    export: "edit",
+    import: "edit",
+    debt: "none",
+    customers: "view",
+    suppliers: "view",
+    docs: "view",
+    reports: "none",
+    settings: "view",
+  },
+  sales: {
+    today: "view",
+    orders: "edit",
+    stock: "view",
+    export: "edit",
+    import: "none",
+    debt: "view",
+    customers: "edit",
+    suppliers: "none",
+    docs: "view",
+    reports: "view",
+    settings: "view",
+  },
+};
+
+const isLevel = (x: unknown): x is Level => LEVELS.includes(x as Level);
+
+/** Mức hợp lệ cho mục: mục chỉ để xem thì "edit" hạ thành "view". */
+const clamp = (s: Section, level: Level): Level =>
+  level === "edit" && !INFO[s].editable ? "view" : level;
+
+/** Ghép quyền đã lưu (có thể thiếu mục, có giá trị lạ) với mặc định của vai trò. */
+export function permissionsFor(role: Role, saved?: Record<string, unknown> | null): Permissions {
+  if (role === "owner") return FULL;
+  const base = DEFAULTS[role];
+  const out = {} as Permissions;
+  for (const k of SECTION_KEYS) {
+    const v = saved?.[k];
+    out[k] = clamp(k, isLevel(v) ? v : base[k]);
+  }
+  return out;
+}
+
+/** Mục ứng với đường dẫn trang; null với trang không thuộc mục nào (Tài khoản, đăng nhập…). */
+export function sectionOfPath(pathname: string): Section | null {
+  if (pathname === "/") return "today";
+  const hit = SECTIONS.find(
+    (s) => s.href !== "/" && (pathname === s.href || pathname.startsWith(`${s.href}/`)),
+  );
+  return hit?.key ?? null;
+}
+
+/** Trang đầu tiên vai trò được xem, để đưa về khi trang chủ bị ẩn. */
+export function firstAllowedHref(p: Permissions): string | null {
+  return SECTIONS.find((s) => p[s.key] !== "none")?.href ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Quyền ghi theo bảng
+// ---------------------------------------------------------------------------
+
+/**
+ * Các bảng mà việc của từng mục được ghi vào. Ví dụ nhận hàng về ở Đặt hàng tạo cây mới trong kho,
+ * nên "Sửa Đặt hàng" được ghi rolls, products, imports. Tài liệu (docs) không có ở đây: chỉ chủ xưởng sửa.
+ */
+export const WRITES: Partial<Record<Section, Collection[]>> = {
+  orders: [
+    "orders",
+    "labels",
+    "customers",
+    "suppliers",
+    "receipts",
+    "rolls",
+    "products",
+    "imports",
+  ],
+  stock: ["products", "rolls"],
+  export: ["slips", "rolls", "orders", "customers"],
+  import: ["imports", "rolls", "products"],
+  debt: ["receipts", "returns", "rolls"],
+  customers: ["customers", "orders"],
+  suppliers: ["suppliers", "payments"],
+};
+
+/** Mục "chủ" của mỗi bảng, để câu báo lỗi nói rõ cần quyền gì. */
+const HOME: Record<Collection, Section> = {
+  orders: "orders",
+  labels: "orders",
+  customers: "customers",
+  suppliers: "suppliers",
+  receipts: "debt",
+  returns: "debt",
+  payments: "suppliers",
+  rolls: "stock",
+  products: "stock",
+  imports: "import",
+  slips: "export",
+  docs: "docs",
+};
+
+/**
+ * Bảng cây vải bị năm mục cùng ghi, nên kiểm thêm theo kiểu thay đổi trên từng cây:
+ * thêm cây mới, xoá cây, sửa ký/lô (cân lại), gắn hoặc gỡ phiếu xuất, giữ hoặc nhả cho đơn, đổi trường khác.
+ */
+export type RollChange = "add" | "remove" | "weigh" | "ship" | "hold" | "other";
+
+/** Mục nào được làm kiểu thay đổi cây nào (đối chiếu với các nghiệp vụ trong lib/actions.ts, lib/orders.ts). */
+export const ROLL_WRITES: Record<RollChange, Section[]> = {
+  add: ["import", "orders"], // nhập kho; nhận hàng về cho đơn
+  remove: ["stock"], // xoá cây nhập nhầm
+  weigh: ["stock"], // cân lại, sửa mẻ nhuộm
+  ship: ["export", "debt"], // xuất cho khách; khách trả cây về kho
+  hold: ["orders", "export"], // giữ cây cho đơn, nhả khi đơn xong
+  other: ["stock"],
+};
+
+const ROLL_LABEL: Record<RollChange, string> = {
+  add: "thêm cây vào kho",
+  remove: "xoá cây",
+  weigh: "sửa số ký, mẻ nhuộm",
+  ship: "xuất hoặc nhận trả cây",
+  hold: "giữ cây cho đơn",
+  other: "sửa thông tin cây",
+};
+
+type RollLike = {
+  id: number;
+  kg: number;
+  lot: string;
+  slipId: number | null;
+  orderId: number | null;
+};
+
+/** Các kiểu thay đổi cây giữa bản cũ (`before`, theo mã) và các cây gửi lên. */
+export function rollChanges(
+  before: Map<number, RollLike>,
+  upsert: RollLike[],
+  removed: number,
+): RollChange[] {
+  const out = new Set<RollChange>();
+  if (removed) out.add("remove");
+  for (const r of upsert) {
+    const old = before.get(r.id) as Record<string, unknown> | undefined;
+    if (!old) {
+      out.add("add");
+      continue;
+    }
+    for (const [k, v] of Object.entries(r)) {
+      if (k === "id" || JSON.stringify(v ?? null) === JSON.stringify(old[k] ?? null)) continue;
+      out.add(
+        k === "kg" || k === "lot"
+          ? "weigh"
+          : k === "slipId"
+            ? "ship"
+            : k === "orderId"
+              ? "hold"
+              : "other",
+      );
+    }
+  }
+  return [...out];
+}
+
+export type ChangeSummary = {
+  /** Các bảng có dòng thêm, sửa hoặc xoá */
+  tables: Collection[];
+  settings: boolean;
+  /** Cờ "đang dùng dữ liệu mẫu" đổi (chỉ có khi nạp/xoá sổ ở Cài đặt) */
+  sample: boolean;
+  /** Kiểu thay đổi trên bảng cây vải (xem `rollChanges`) */
+  rolls?: RollChange[];
+};
+
+/** Câu báo lỗi nếu vai trò không được ghi thay đổi này, hoặc null nếu được. */
+export function forbiddenChange(role: Role, p: Permissions, change: ChangeSummary): string | null {
+  if (role === "owner") return null;
+  if (change.sample) return "Chỉ chủ xưởng được nạp, khôi phục hoặc xoá sổ.";
+  if (change.tables.includes("docs")) return "Chỉ chủ xưởng được thêm, sửa và xoá tài liệu.";
+  const allowed = new Set<Collection>();
+  for (const s of SECTION_KEYS)
+    if (p[s] === "edit") for (const c of WRITES[s] ?? []) allowed.add(c);
+  const missing = new Set<string>();
+  for (const t of change.tables) if (!allowed.has(t)) missing.add(INFO[HOME[t]].label);
+  if (change.settings && p.settings !== "edit") missing.add(INFO.settings.label);
+  if (missing.size)
+    return `Tài khoản của bạn chưa được cấp quyền Sửa ở mục: ${[...missing].join(", ")}.`;
+  for (const kind of change.rolls ?? [])
+    if (!ROLL_WRITES[kind].some((s) => p[s] === "edit"))
+      return `Tài khoản của bạn chưa được ${ROLL_LABEL[kind]} (cần quyền Sửa ở mục ${ROLL_WRITES[
+        kind
+      ]
+        .map((s) => INFO[s].label)
+        .join(" hoặc ")}).`;
+  return null;
+}

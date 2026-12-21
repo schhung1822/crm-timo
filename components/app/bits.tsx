@@ -117,6 +117,7 @@ export function Picker<T extends string | number>({
   placeholder,
   onChange,
   className,
+  disabled,
 }: {
   id?: string;
   label?: string;
@@ -125,9 +126,15 @@ export function Picker<T extends string | number>({
   placeholder?: string;
   onChange: (value: T) => void;
   className?: string;
+  disabled?: boolean;
 }) {
   return (
-    <Select items={options} value={value} onValueChange={(v) => v !== null && onChange(v as T)}>
+    <Select
+      items={options}
+      value={value}
+      disabled={disabled}
+      onValueChange={(v) => v !== null && onChange(v as T)}
+    >
       <SelectTrigger
         id={id}
         aria-label={label}

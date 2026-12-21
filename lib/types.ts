@@ -155,6 +155,8 @@ export type Order = {
   labels: number[];
   /** Mã ảnh trong kho ảnh của trình duyệt, hoặc data URI với ảnh mẫu */
   photos: string[];
+  /** Tài khoản phụ trách đơn (mặc định là người lên đơn); null = chưa giao cho ai */
+  staffId: number | null;
   /** Nhật ký: mỗi mục là một lần đổi trạng thái, một ghi chú, hoặc ảnh xác minh của một chặng */
   log: { at: string; stage?: Stage; text?: string; proof?: Stage; photos?: string[] }[];
 };

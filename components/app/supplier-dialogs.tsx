@@ -37,6 +37,7 @@ import {
   TextInput,
   useLast,
 } from "./bits";
+import { useCanEdit } from "./access";
 
 type FormProps = { supplier?: Supplier; onSaved?: (id: number) => void };
 
@@ -278,6 +279,7 @@ type Modal = "pay" | "edit" | "delete";
 function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }) {
   const data = useData();
   const [modal, setModal] = useState<Modal | null>(null);
+  const can = useCanEdit();
   const { entries, orders, bought, paid, advanced, balance, pending } = supplierSummary(
     data,
     supplier,
@@ -302,9 +304,11 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
           <p className="text-muted-foreground">{balance < 0 ? "Đang trả trước" : "Còn phải trả"}</p>
           <p className="text-2xl font-semibold">{money(Math.abs(balance))}</p>
         </div>
-        <Button size="lg" className={goldButton} onClick={() => setModal("pay")}>
-          Trả tiền
-        </Button>
+        {can("suppliers") && (
+          <Button size="lg" className={goldButton} onClick={() => setModal("pay")}>
+            Trả tiền
+          </Button>
+        )}
       </div>
 
       <div className="min-h-0 overflow-y-auto">
@@ -383,10 +387,12 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
               <dd>{supplier.note || "Không có"}</dd>
             </dl>
             <div className="flex gap-2">
-              <Button variant="outline" size="lg" onClick={() => setModal("edit")}>
-                Sửa thông tin
-              </Button>
-              {entries.length === 0 && drafts.length === 0 && (
+              {can("suppliers") && (
+                <Button variant="outline" size="lg" onClick={() => setModal("edit")}>
+                  Sửa thông tin
+                </Button>
+              )}
+              {can("suppliers") && entries.length === 0 && drafts.length === 0 && (
                 <Button variant="destructive" size="lg" onClick={() => setModal("delete")}>
                   Xoá nhà cung cấp
                 </Button>

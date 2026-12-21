@@ -10,7 +10,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { Photo } from "@/app/dat-hang/photos";
+import { Photo } from "@/app/(app)/dat-hang/photos";
 import { Confirm, DetailDialog, useLast } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
