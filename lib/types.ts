@@ -1,5 +1,18 @@
 export type Color = { name: string; hex: string };
 
+/**
+ * Màu trong danh sách dùng chung. Mọi nơi chọn màu (lên đơn, nhập kho, nhận hàng) chỉ được chọn từ đây
+ * để mỗi màu chỉ có một tên. Cây, phiếu và đơn lưu theo tên màu này.
+ */
+export type PaletteColor = {
+  id: number;
+  /** Mã màu hiển thị là #code, ví dụ #1 */
+  code: number;
+  name: string;
+  /** Màu hiển thị, dạng #rrggbb */
+  hex: string;
+};
+
 export type Product = {
   id: number;
   code: string;
@@ -128,8 +141,10 @@ export type OrderLine = {
   qty: number;
   unit: Unit;
   price: number;
-  /** Giá nhập từ nhà cung cấp, cùng đơn vị với giá bán; 0 = chưa có */
+  /** Giá nhập bằng tiền Việt, cùng đơn vị với giá bán; 0 = chưa có. Có `costCny` thì bằng `costCny` × tỷ giá của đơn */
   cost: number;
+  /** Giá nhập bằng tệ (¥) cho mỗi ký hoặc mét; 0 = chưa ghi bằng tệ */
+  costCny: number;
   /** Đơn giá tính theo ký hay theo mét */
   per: "kg" | "m";
   /** Số ký hoặc mét thực về, cần khi đặt theo cây mà tính tiền theo ký/mét. 0 = chưa có */
@@ -149,6 +164,12 @@ export type Order = {
   date: string;
   stage: Stage;
   lines: OrderLine[];
+  /** Tỷ giá đồng/¥ đã chốt cho đơn; 0 = chưa chốt, lãi tạm tính theo tỷ giá mặc định ở Cài đặt */
+  fxRate: number;
+  /** Tỷ giá là số thực trả cho nhà cung cấp, không còn là tạm tính */
+  fxFinal: boolean;
+  /** Chi phí khác của đơn bằng đồng (vận chuyển, thuế…), tính vào giá vốn nhưng không nợ nhà cung cấp */
+  otherCost: number;
   /** Tiền cọc; luôn có một phiếu thu cùng số tiền trong công nợ của khách */
   deposit: number;
   note: string;
@@ -171,8 +192,21 @@ export type Settings = {
   lowRolls: number;
   /** Số ký lõi chọn sẵn cho mỗi dòng phiếu xuất */
   core: number;
+  /** Tỷ giá mặc định đồng/¥ để tính lãi tạm tính khi đơn chưa chốt tỷ giá */
+  fxRate: number;
   /** Lời dặn in cuối phiếu xuất và phiếu trả */
   slipNote: string;
+  /** Dòng giới thiệu in dưới tên cơ sở ở đầu phiếu, mỗi dòng một ý */
+  tagline: string;
+  /** Cơ sở 2, nếu có */
+  address2: string;
+  phone2: string;
+  /** Mã ảnh logo in trên phiếu; rỗng = dùng logo TIMO có sẵn */
+  logo: string;
+  /** Tài khoản nhận tiền để in mã QR chuyển khoản; thiếu một trong hai thì không in */
+  bankBin: string;
+  bankAccount: string;
+  bankHolder: string;
 };
 
 export type Role = "owner" | "accountant" | "warehouse" | "sales";
@@ -218,6 +252,8 @@ export type Data = {
   imports: Import[];
   orders: Order[];
   labels: Label[];
+  /** Danh sách màu dùng chung */
+  palette: PaletteColor[];
   suppliers: Supplier[];
   payments: Payment[];
 };

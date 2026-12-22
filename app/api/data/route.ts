@@ -70,7 +70,21 @@ export async function GET(req: Request) {
   }
 }
 
-const SETTING_KEYS = ["shopName", "phone", "address", "lowRolls", "core", "slipNote"] as const;
+const SETTING_KEYS = [
+  "shopName",
+  "phone",
+  "address",
+  "lowRolls",
+  "core",
+  "slipNote",
+  "tagline",
+  "address2",
+  "phone2",
+  "logo",
+  "bankBin",
+  "bankAccount",
+  "bankHolder",
+] as const;
 
 /**
  * POST /api/data  { base, meta, tables } → { rev }; 409 nếu `base` không còn là phiên bản hiện tại.

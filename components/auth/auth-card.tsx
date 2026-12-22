@@ -1,5 +1,5 @@
 import Image from "next/image";
-import logo from "@/public/img/logo/timo-nen-vang.png";
+import logo from "@/public/img/logo/timo-logo-white.png";
 
 /** Khung chung của các trang chưa đăng nhập: nền tím than, logo, thẻ trắng ở giữa. */
 export function AuthCard({ children }: { children: React.ReactNode }) {

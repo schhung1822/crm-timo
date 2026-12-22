@@ -34,10 +34,21 @@
   /* Màu biểu đồ: xanh thương hiệu nhạt một bậc cho dễ phân biệt, vàng đi kèm nhãn chữ. */
   --chart-1: #4a4fa3;
   --chart-2: #d4af37;
+  /* Đường "kỳ trước" trên biểu đồ so sánh: xám lùi về sau, chỉ làm nền cho đường chính. */
+  --chart-muted: #a3a8be;
+  /* Dải bốn bậc một màu, nhạt đến đậm, cho các bước của đơn hàng (đã kiểm tra độ tách bậc trên nền trắng). */
+  --ramp-1: #a4a8de;
+  --ramp-2: #787cc6;
+  --ramp-3: #4a4fa3;
+  --ramp-4: #262a66;
+  /* Chữ báo số tăng, luôn đi kèm mũi tên. */
+  --success: #17663a;
 }
 
 @theme inline {
   --color-gold: var(--gold);
+  /* Mực đỏ in sẵn trên phiếu giấy của xưởng */
+  --color-slip: #d12a2a;
   --color-navy: var(--navy);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -61,6 +72,8 @@
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
+  --color-chart-muted: var(--chart-muted);
+  --color-success: var(--success);
   --font-sans: var(--font-plex);
 }
 

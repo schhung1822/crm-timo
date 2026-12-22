@@ -61,12 +61,12 @@ và chỉ tải được tệp của những tài liệu đó.
 
 ## Phân quyền theo vai trò
 
-Chủ xưởng chỉnh ở **Tài khoản → Phân quyền**: với Kế toán, Thủ kho, Bán hàng, mỗi mục (Hôm nay, Đặt hàng, Tồn kho,
+Chủ xưởng chỉnh ở **Tài khoản → Phân quyền**: với Kế toán, Thủ kho, Bán hàng, mỗi mục (Tổng quan, Đặt hàng, Tồn kho,
 Xuất kho, Nhập kho, Công nợ, Khách hàng, Nhà cung cấp, Tài liệu, Báo cáo, Cài đặt) có một trong ba mức:
 
 - **Không**: mục biến khỏi menu, mở thẳng đường dẫn thì thấy trang "Không có quyền xem". Trang chủ bị ẩn thì tự chuyển tới mục đầu tiên được xem.
 - **Xem**: mở được, có dải báo "chỉ có quyền xem", các nút thêm/sửa/xoá bị ẩn hoặc khoá.
-- **Sửa**: làm được mọi việc của mục đó. Hôm nay, Tài liệu, Báo cáo chỉ có Không/Xem.
+- **Sửa**: làm được mọi việc của mục đó. Tổng quan, Tài liệu, Báo cáo chỉ có Không/Xem.
 
 Chủ xưởng luôn toàn quyền. Nút **Mặc định** đưa một vai trò về bộ quyền ban đầu (`DEFAULTS` trong `lib/permissions.ts`).
 Lưu xong, người đang dùng thấy thay đổi trong khoảng 15 giây (lần hỏi máy chủ kế tiếp), không cần đăng nhập lại.
@@ -101,7 +101,7 @@ Giới hạn cần biết:
   thì không bị ghi đè, chỉ hiện dòng nhắc "Lần trước khách này mua…" kèm nút **Dùng giá này**.
 - Chi tiết đơn có nút **Đặt lại như đơn này**: mở đơn mới chép khách, các dòng hàng, nhà cung cấp; không chép cọc, ảnh,
   nhãn, ghi chú, số ký thực về.
-- Hồ sơ khách (ở Khách hàng, Công nợ, Hôm nay) có thẻ **Đơn đặt hàng**: các đơn của khách, đơn đang làm lên trước, bấm vào
+- Hồ sơ khách (ở Khách hàng, Công nợ, Tổng quan) có thẻ **Đơn đặt hàng**: các đơn của khách, đơn đang làm lên trước, bấm vào
   thì mở đúng đơn ở trang Đặt hàng; nút **Lên đơn cho khách này** mở `/dat-hang?khach=<id>` với tên khách điền sẵn.
   Thẻ này ẩn với vai trò không được xem Đặt hàng, và theo quy tắc "chỉ thấy đơn của mình" nếu đang bật.
 
@@ -114,7 +114,7 @@ là người phụ trách; chủ xưởng và các vai trò khác đổi đượ
 **Nhân viên bán hàng chỉ thấy đơn của mình.** Chủ xưởng bật ở **Cài đặt → Đơn đặt hàng** (bảng `access_rules`, mặc định tắt).
 Khi bật, với tài khoản vai trò Bán hàng:
 
-- Máy chủ chỉ gửi những đơn người đó phụ trách (lọc trong `loadBook`), nên mọi trang có liệt kê đơn, như Hôm nay, cũng chỉ thấy các đơn đó.
+- Máy chủ chỉ gửi những đơn người đó phụ trách (lọc trong `loadBook`), nên mọi trang có liệt kê đơn, như Tổng quan, cũng chỉ thấy các đơn đó.
 - Lên đơn luôn đứng tên chính mình, không có ô chọn người phụ trách. Máy chủ từ chối (403) lần lưu nào thêm, sửa, xoá đơn
   của người khác, hoặc ghi/sửa tiền cọc gắn với đơn của người khác (`foreignOrderChange` trong `app/api/data/route.ts`).
 - Bật hay tắt có hiệu lực ở các máy đang mở trong khoảng 15 giây, không cần đăng nhập lại.

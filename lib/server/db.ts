@@ -64,6 +64,13 @@ export function toHttpError(e: unknown): HttpError {
     return new HttpError(503, "Sai tên, mật khẩu hoặc tên cơ sở dữ liệu trong DATABASE_URL.");
   if (err.code === "42P01")
     return new HttpError(503, 'Cơ sở dữ liệu chưa có bảng. Hãy chạy "npm run db:migrate".');
+  // Mã mới đã cần cột mà cơ sở dữ liệu chưa có: gần như chắc chắn là chưa chạy migration của bản mới.
+  if (err.code === "42703")
+    return new HttpError(
+      503,
+      'Cơ sở dữ liệu chưa được cập nhật lên bản mới nên chưa lưu được. Hãy chạy "npm run db:migrate". Đừng tải lại trang trước khi chạy xong, thay đổi chưa lưu đang giữ trên màn hình.',
+      { code: "migrate" },
+    );
   // Khoá ngoại: thường là xoá thứ còn đang được dùng, ví dụ khách còn đơn mà người xoá không được xem.
   if (err.code === "23503")
     return new HttpError(

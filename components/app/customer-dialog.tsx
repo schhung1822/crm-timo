@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { PlusIcon } from "lucide-react";
+import { ChevronRightIcon, PlusIcon } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -159,12 +159,15 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                         </span>
                         <span className="block text-muted-foreground">{e.detail}</span>
                       </span>
-                      <span className="shrink-0 text-right whitespace-nowrap">
-                        <span className={cn("font-medium", e.delta < 0 && "text-primary")}>
-                          {e.delta > 0 ? "+" : "−"}
-                          {money(Math.abs(e.delta))}
+                      <span className="flex shrink-0 items-center gap-2">
+                        <span className="text-right whitespace-nowrap">
+                          <span className={cn("font-medium", e.delta < 0 && "text-primary")}>
+                            {e.delta > 0 ? "+" : "−"}
+                            {money(Math.abs(e.delta))}
+                          </span>
+                          <span className="block text-muted-foreground">còn {money(e.balance)}</span>
                         </span>
-                        <span className="block text-muted-foreground">còn {money(e.balance)}</span>
+                        <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden />
                       </span>
                     </button>
                   </li>

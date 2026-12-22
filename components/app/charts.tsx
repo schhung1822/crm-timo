@@ -1,11 +1,18 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { cn } from "cn";
 import { motion, MotionConfig } from "motion/react";
 import ActivityRibbon from "@/components/reactbits/activity-ribbon";
 import Counter from "@/components/reactbits/counter";
 import { compactMoney, compactParts, money, num } from "@/lib/format";
+import type { PacePoint } from "@/lib/overview";
 
 /** Khối số liệu: một khung duy nhất, các ô ngăn nhau bằng đường kẻ mảnh. */
 export function Figures({ className, children }: { className?: string; children: ReactNode }) {
@@ -89,7 +96,7 @@ export function BarList({ rows }: { rows: BarRow[] }) {
 const SERIES = ["bg-chart-1", "bg-chart-2"];
 
 /** Mốc trên cùng của trục: số tròn gần nhất không nhỏ hơn giá trị lớn nhất. */
-function niceTop(peak: number) {
+export function niceTop(peak: number) {
   if (peak <= 0) return 1;
   const order = 10 ** Math.floor(Math.log10(peak));
   return [1, 2, 2.5, 4, 5, 8, 10].map((k) => k * order).find((v) => v >= peak) ?? peak;
@@ -232,5 +239,193 @@ export function MonthRibbon({ title, points }: { title: string; points: DayPoint
           : `Ngày ${at.label} không xuất hàng.`}
       </p>
     </>
+  );
+}
+
+export type Segment = { key: string; label: string; value: number; color: string };
+
+/**
+ * Thanh mảnh chia phần của một tổng. Không in chữ lên thanh: danh sách ngay bên dưới đã ghi tên và số
+ * của từng phần, mỗi dòng có ô màu trùng với phần của nó.
+ */
+export function SegmentBar({ parts, label }: { parts: Segment[]; label: string }) {
+  const shown = parts.filter((p) => p.value > 0);
+  return (
+    <div
+      role="img"
+      aria-label={`${label}: ${parts.map((p) => `${p.label} ${num(p.value)}`).join(", ")}`}
+      className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-muted"
+    >
+      {shown.map((p) => (
+        <span
+          key={p.key}
+          title={`${p.label}: ${num(p.value)}`}
+          className="h-full min-w-1.5"
+          style={{ flexGrow: p.value, flexBasis: 0, background: p.color }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Các mốc ngày ghi dưới trục: đầu tháng, rồi cách nhau một tuần. */
+const DAY_TICKS = [1, 8, 15, 22, 29];
+
+/**
+ * Hàng xuất cộng dồn trong tháng, so với tháng trước: tháng này là đường chính, tháng trước là đường xám làm nền.
+ * Rê chuột, chạm hoặc dùng phím mũi tên để đọc số đến từng ngày; số hiện ở dòng chú thích phía trên
+ * nên điện thoại không cần rê chuột.
+ */
+export function PaceChart({ points, names }: { points: PacePoint[]; names: [string, string] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const last = Math.max(0, points.findLastIndex((p) => p.now !== null));
+  const index = Math.min(hover ?? last, points.length - 1);
+  const at = points[index];
+  const peak = Math.max(0, ...points.flatMap((p) => [p.now ?? 0, p.before ?? 0]));
+  if (!at || peak <= 0)
+    return <p className="text-muted-foreground">Hai tháng này chưa có phiếu xuất nào.</p>;
+
+  const top = niceTop(peak);
+  const n = points.length;
+  const x = (i: number) => (n > 1 ? (i / (n - 1)) * 100 : 0);
+  const y = (v: number) => 100 - (v / top) * 100;
+  const line = (key: "now" | "before") =>
+    points.flatMap((p, i) => (p[key] === null ? [] : [`${x(i)},${y(p[key])}`]));
+  const now = line("now");
+  const before = line("before");
+  const series = [
+    { name: names[0], value: at.now, color: "bg-chart-1" },
+    { name: names[1], value: at.before, color: "bg-chart-muted" },
+  ];
+
+  const move = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const ratio = box.width > 0 ? (e.clientX - box.left) / box.width : 0;
+    setHover(Math.max(0, Math.min(n - 1, Math.round(ratio * (n - 1)))));
+  };
+  const key = (e: ReactKeyboardEvent) => {
+    const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+    if (step) setHover(Math.max(0, Math.min(n - 1, index + step)));
+    else if (e.key === "Home") setHover(0);
+    else if (e.key === "End") setHover(n - 1);
+    else if (e.key === "Escape") setHover(null);
+    else return;
+    e.preventDefault();
+  };
+
+  return (
+    <figure>
+      <figcaption>
+        <dl className="flex flex-wrap items-center gap-x-4 gap-y-1" aria-live="polite">
+          <dt className="sr-only">Ngày</dt>
+          <dd className="basis-full font-semibold">Đến ngày {at.day}</dd>
+          {series.map((s) => (
+            <div key={s.name} className="flex items-center gap-1.5">
+              <span aria-hidden="true" className={cn("h-0.5 w-3.5 rounded-full", s.color)} />
+              <dt className="text-muted-foreground">{s.name}</dt>
+              <dd className="font-medium">{s.value === null ? "chưa tới" : compactMoney(s.value)}</dd>
+            </div>
+          ))}
+        </dl>
+      </figcaption>
+
+      <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2.5 gap-y-1.5">
+        <div
+          role="slider"
+          tabIndex={0}
+          aria-label="Ngày đang xem trên biểu đồ hàng xuất cộng dồn"
+          aria-valuemin={1}
+          aria-valuemax={n}
+          aria-valuenow={at.day}
+          aria-valuetext={`Đến ngày ${at.day}: ${series
+            .map((s) => `${s.name} ${s.value === null ? "chưa tới" : money(s.value)}`)
+            .join(", ")}`}
+          onPointerMove={move}
+          onPointerDown={move}
+          onPointerLeave={(e) => e.pointerType === "mouse" && setHover(null)}
+          onKeyDown={key}
+          onBlur={() => setHover(null)}
+          className="relative h-36 cursor-crosshair touch-pan-y rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4"
+        >
+          {[0, 50, 100].map((v) => (
+            <span
+              key={v}
+              aria-hidden="true"
+              className={cn("absolute inset-x-0 h-px", v === 100 ? "bg-input" : "bg-border")}
+              style={{ top: `${v}%` }}
+            />
+          ))}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="absolute inset-0 size-full overflow-visible"
+          >
+            {now.length > 1 && (
+              <polygon
+                points={`${now.join(" ")} ${now.at(-1)!.split(",")[0]},100 ${now[0].split(",")[0]},100`}
+                className="fill-chart-1/10"
+              />
+            )}
+            {[
+              { pts: before, stroke: "stroke-chart-muted" },
+              { pts: now, stroke: "stroke-chart-1" },
+            ].map(
+              (l) =>
+                l.pts.length > 1 && (
+                  <polyline
+                    key={l.stroke}
+                    points={l.pts.join(" ")}
+                    fill="none"
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                    className={l.stroke}
+                  />
+                ),
+            )}
+          </svg>
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-0 w-px -translate-x-1/2 bg-foreground/25"
+            style={{ left: `${x(index)}%` }}
+          />
+          {series.map(
+            (s) =>
+              s.value !== null && (
+                <span
+                  key={s.name}
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card",
+                    s.color,
+                  )}
+                  style={{ left: `${x(index)}%`, top: `${y(s.value)}%` }}
+                />
+              ),
+          )}
+        </div>
+        <div
+          aria-hidden="true"
+          className="-my-1.5 flex h-[calc(9rem+0.75rem)] flex-col justify-between text-end text-[11px] leading-3 text-muted-foreground"
+        >
+          {[top, top / 2, 0].map((v) => (
+            <span key={v}>{compactMoney(v)}</span>
+          ))}
+        </div>
+        <div aria-hidden="true" className="relative h-4 text-xs text-muted-foreground">
+          {DAY_TICKS.filter((d) => d <= n).map((d) => (
+            <span
+              key={d}
+              className={cn("absolute top-0", d > 1 && "-translate-x-1/2")}
+              style={{ left: `${x(d - 1)}%` }}
+            >
+              {d}
+            </span>
+          ))}
+        </div>
+      </div>
+    </figure>
   );
 }

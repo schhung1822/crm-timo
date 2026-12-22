@@ -4,10 +4,11 @@ import { useSyncExternalStore } from "react";
 import type { SessionUser } from "./account";
 import { ApiError, asJson, call } from "./api";
 import { addSampleDocs } from "./docs";
+import { listColors } from "./colors";
 import { readLegacy, retireLegacy, uploadLegacyMedia } from "./legacy";
 import { upgradeOrder } from "./orders";
 import { forbiddenChange, rollChanges, sectionInfo, sectionOfPath } from "./permissions";
-import { addSampleOrders, emptyData, sampleData } from "./sample";
+import { addSampleOrders, emptyData, sampleData, seedPalette } from "./sample";
 import { installAuthRedirects } from "./session";
 import { diff, emptySnapshot, snapshotOf, type Collection, type Snapshot } from "./sync";
 import { toast } from "./toast";
@@ -46,6 +47,12 @@ export function upgrade(old: Data): Data {
     seq: { ...empty.seq, ...old.seq },
     settings: { ...empty.settings, ...old.settings },
   };
+  if (!old.palette) {
+    // Sổ cũ: lập danh sách màu từ các màu đang dùng để không mất gì.
+    d.palette = [];
+    if (d.sample) seedPalette(d);
+    listColors(d);
+  }
   if (!old.labels) d.seq.id += empty.labels.length;
   if (!old.labels) d.labels = empty.labels.map((l, i) => ({ ...l, id: d.seq.id - i }));
   // `??=` vì sổ lưu từ bản trước chưa có các trường này.
@@ -184,7 +191,13 @@ async function onSendFailed(e: unknown) {
   pending = true;
   if (!offline) {
     offline = true;
-    toast("Chưa lưu được lên máy chủ. Thay đổi vẫn còn trên màn hình và sẽ được thử lại.", "error");
+    // Máy chủ nói rõ vì sao (vd. chưa chạy migration) thì báo đúng câu đó.
+    toast(
+      e instanceof ApiError && e.body.code === "migrate"
+        ? e.message
+        : "Chưa lưu được lên máy chủ. Thay đổi vẫn còn trên màn hình và sẽ được thử lại.",
+      "error",
+    );
   }
 }
 

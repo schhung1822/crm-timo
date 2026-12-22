@@ -23,25 +23,27 @@ import {
   nextStage,
   orderLineTotal,
   orderPhotoIds,
-  orderProfit,
   orderReady,
   orderTotal,
   PAYER_LABEL,
   proofPhotos,
+  attachLogPhotos,
   qtyNum,
-  removeProof,
+  removeLogPhoto,
   slipDraftOf,
   STAGES,
   stageLabel,
   UNIT_LABEL,
 } from "@/lib/orders";
 import { deletePhotos } from "@/lib/photos";
+import { lineCostVnd, orderEconomics } from "@/lib/profit";
 import { attempt, useData } from "@/lib/store";
 import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
-import { Photo, PhotoViewer } from "./photos";
+import { OrderSlip, SlipActions } from "./order-slip";
+import { SupplyDialog } from "./supply-dialog";
 
 function time(iso: string) {
   const t = new Date(iso);
@@ -68,9 +70,9 @@ export function OrderDetail({
   onClose: () => void;
 }) {
   const data = useData();
-  const [photo, setPhoto] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [supplying, setSupplying] = useState(false);
   const can = useCanEdit();
   const hasEdit = useHasEdit();
   const who = useOrderStaff()(o);
@@ -79,7 +81,7 @@ export function OrderDetail({
   const [text, setText] = useState("");
   const next = nextStage(o.stage);
   const total = orderTotal(o);
-  const profit = orderProfit(o);
+  const eco = orderEconomics(data, o);
 
   const held = heldRolls(data, o.id);
   const slips = data.slips.filter((s) => s.orderId === o.id);
@@ -113,34 +115,12 @@ export function OrderDetail({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 md:grid-cols-2">
+      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:gap-8">
         <div className="flex min-w-0 flex-col gap-3 md:sticky md:top-0">
-          {o.photos.map((id) => (
-            <button
-              key={id}
-              type="button"
-              aria-label="Xem ảnh lớn"
-              onClick={() => setPhoto(id)}
-              className="cursor-zoom-in overflow-hidden rounded-xl border bg-muted outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              <Photo
-                id={id}
-                size="full"
-                alt={`Ảnh phiếu của ${o.customer}`}
-                className="max-h-[60dvh] min-h-24 w-full object-contain"
-              />
-            </button>
-          ))}
-          {o.photos.length === 0 && (
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed p-8 text-center text-muted-foreground">
-              Đơn này chưa có ảnh phiếu
-              {edit && (
-                <Button variant="outline" size="lg" onClick={onEdit}>
-                  Thêm ảnh
-                </Button>
-              )}
-            </div>
-          )}
+          <div className="overflow-hidden rounded-xl border">
+            <OrderSlip order={o} />
+          </div>
+          <SlipActions order={o} />
         </div>
 
         <div className="flex min-w-0 flex-col gap-5">
@@ -179,7 +159,7 @@ export function OrderDetail({
                 title={`${o.no}, ${stageLabel(o.stage)}`}
                 photos={proofPhotos(o, o.stage)}
                 onAdd={edit ? (d, ids) => addProof(d, o.id, o.stage, ids) : undefined}
-                onRemove={edit ? (d, id) => removeProof(d, o.id, id) : undefined}
+                onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
               />
             </section>
           )}
@@ -198,7 +178,7 @@ export function OrderDetail({
                       ? "Kho có sẵn đủ mã và màu của đơn này, xuất được ngay mà không cần đặt nhà cung cấp."
                       : exportable
                         ? "Kho có sẵn một phần hàng của đơn này."
-                        : "Kho chưa có hàng của đơn này."}
+                        : "Kho chưa có hàng của đơn này. Đơn sẽ được đối soát rồi đặt nhà cung cấp."}
               </p>
             </div>
             {slips.length > 0 && (
@@ -262,7 +242,9 @@ export function OrderDetail({
                               l.actual > 0 &&
                               `thực về ${qtyNum(l.actual)} ${l.per}`,
                             l.price > 0 && `bán ${num(l.price)} đ/${l.per}`,
-                            l.cost > 0 && `nhập ${num(l.cost)} đ/${l.per}`,
+                            l.costCny > 0 &&
+                              `nhập ¥${qtyNum(l.costCny)}/${l.per} (${num(lineCostVnd(data, o, l))} đ)`,
+                            l.costCny === 0 && l.cost > 0 && `nhập ${num(l.cost)} đ/${l.per}`,
                           ]
                             .filter(Boolean)
                             .join(", ")}
@@ -310,6 +292,19 @@ export function OrderDetail({
             </p>
           </div>
 
+          {!supplier && can("suppliers") && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">Nhà cung cấp</h3>
+                <p className="text-muted-foreground">
+                  Chưa chọn. Điền khi xác nhận đơn với nhà cung cấp: giá nhập bằng tệ và tỷ giá.
+                </p>
+              </div>
+              <Button variant="outline" className="h-10 self-start" onClick={() => setSupplying(true)}>
+                Chốt giá nhập và tỷ giá
+              </Button>
+            </section>
+          )}
           {supplier && (
             <section className="flex flex-col gap-3 rounded-xl border p-3">
               <div>
@@ -347,21 +342,57 @@ export function OrderDetail({
                     <dd className="font-semibold">{money(Math.abs(payable.left))}</dd>
                   </>
                 )}
-                {profit !== null && (
+                {o.fxRate > 0 && (
+                  <>
+                    <dt>Tỷ giá</dt>
+                    <dd>
+                      {num(o.fxRate)} đ/¥
+                      <span className="block text-muted-foreground">
+                        {o.fxFinal ? "Theo số thực trả" : "Tạm tính, chưa chốt"}
+                      </span>
+                    </dd>
+                  </>
+                )}
+                {o.otherCost > 0 && (
+                  <>
+                    <dt>Chi phí khác</dt>
+                    <dd>{money(o.otherCost)}</dd>
+                  </>
+                )}
+                {eco.profit !== null && (
                   <>
                     <dt>Lãi tạm tính</dt>
-                    <dd className="font-semibold">{money(profit)}</dd>
+                    <dd className="font-semibold">
+                      {money(eco.profit)}
+                      {eco.margin !== null && (
+                        <span className="ml-1 font-normal text-muted-foreground">
+                          ({(eco.margin * 100).toFixed(1).replace(".", ",")}%)
+                        </span>
+                      )}
+                      {(eco.estimated || eco.provisional) && (
+                        <span className="block font-normal text-muted-foreground">
+                          {[eco.estimated && "số ký ước tính", eco.provisional && "tỷ giá chưa chốt"]
+                            .filter(Boolean)
+                            .join(", ")}
+                        </span>
+                      )}
+                    </dd>
                   </>
                 )}
               </dl>
               {can("suppliers") && (
-                <Button
-                  variant="outline"
-                  className="h-10 self-start"
-                  onClick={() => setPaying(true)}
-                >
-                  Trả tiền nhà cung cấp
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    className="h-10"
+                    onClick={() => setPaying(true)}
+                  >
+                    Trả tiền nhà cung cấp
+                  </Button>
+                  <Button variant="ghost" className="h-10" onClick={() => setSupplying(true)}>
+                    Sửa giá nhập, tỷ giá
+                  </Button>
+                </div>
               )}
             </section>
           )}
@@ -393,6 +424,19 @@ export function OrderDetail({
                 </Button>
               </form>
             )}
+            {edit && (
+              <div className="mb-3">
+                <p className="mb-1.5 text-muted-foreground">
+                  Đính kèm ảnh vào nhật ký: phiếu giấy, tin nhắn của khách, ảnh hàng.
+                </p>
+                <PhotoGallery
+                  className="grid-cols-6 sm:grid-cols-8"
+                  title={`${o.no}, ảnh đính kèm`}
+                  photos={[]}
+                  onAdd={(d, ids) => attachLogPhotos(d, o.id, ids)}
+                />
+              </div>
+            )}
             <ol className="flex flex-col gap-2">
               {o.log.toReversed().map((x, i) => (
                 <li key={o.log.length - i} className="flex gap-3">
@@ -407,12 +451,13 @@ export function OrderDetail({
                         : i === o.log.length - 1
                           ? `Tạo đơn ở cột ${stageLabel(x.stage)}`
                           : `Chuyển sang ${stageLabel(x.stage)}`}
-                    {x.proof && !x.photos?.length && " (đã xoá)"}
-                    {x.proof && !!x.photos?.length && (
+                    {x.photos && !x.photos.length && " (đã xoá)"}
+                    {!!x.photos?.length && (
                       <PhotoGallery
                         className="mt-1.5"
-                        title={`${o.no}, ${stageLabel(x.proof)}`}
+                        title={`${o.no}, ${x.proof ? stageLabel(x.proof) : "ảnh đính kèm"}`}
                         photos={x.photos}
+                        onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
                       />
                     )}
                   </span>
@@ -439,11 +484,11 @@ export function OrderDetail({
         </div>
       </div>
 
-      <PhotoViewer id={photo} onClose={() => setPhoto(null)} />
       <DocumentDialog
         doc={slipId === null ? null : { kind: "slip", id: slipId }}
         onClose={() => setSlipId(null)}
       />
+      <SupplyDialog order={supplying ? o : null} onClose={() => setSupplying(false)} />
       {supplier && (
         <PaymentDialog open={paying} onOpenChange={setPaying} supplier={supplier} orderId={o.id} />
       )}

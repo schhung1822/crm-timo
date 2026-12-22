@@ -4,22 +4,18 @@ import { useReadOnly } from "@/components/app/access";
 import { useSearchParams } from "next/navigation";
 import { useId, useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import {
-  Field,
-  goldButton,
-  MoneyInput,
-  PageTitle,
-  Picker,
-  TextInput,
-} from "@/components/app/bits";
+import { Field, goldButton, MoneyInput, PageTitle, Picker, TextInput } from "@/components/app/bits";
+import { useCanEdit } from "@/components/app/access";
+import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
+import { ColorLabel, ColorPicker } from "@/components/app/color-picker";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { importRolls } from "@/lib/actions";
-import { date, fold, kg, sumKg, today } from "@/lib/format";
-import { knownColors } from "@/lib/queries";
+import { date, kg, sumKg, today } from "@/lib/format";
+import { findColor } from "@/lib/colors";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 
@@ -33,6 +29,7 @@ type Line = {
 };
 
 let lastKey = 0;
+let editKey = 0;
 const newLine = (): Line => ({
   key: ++lastKey,
   color: "",
@@ -60,7 +57,8 @@ export function ImportView() {
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<Line[]>(() => [newLine()]);
-  const colorList = useId();
+  const canEditColors = useCanEdit()("colors");
+  const [editing, setEditing] = useState<(ColorEditTarget & { line: number }) | null>(null);
   const fabricList = useId();
   const widthList = useId();
 
@@ -75,10 +73,6 @@ export function ImportView() {
     }
   }
 
-  const product = data.products.find((p) => p.id === productId);
-  const known = knownColors(data);
-  const suggestions =
-    mode === "old" && product ? product.colors.map((c) => c.name) : [...known.keys()];
   const productName = (id: number) => {
     const p = data.products.find((x) => x.id === id);
     return p && `${p.code} ${p.fabric}`;
@@ -87,12 +81,6 @@ export function ImportView() {
 
   const patch = (key: number, next: Partial<Line>) =>
     setLines((all) => all.map((l) => (l.key === key ? { ...l, ...next } : l)));
-
-  // Gõ tên màu đã từng nhập thì lấy luôn màu hiển thị cũ.
-  const setColor = (key: number, color: string) => {
-    const match = [...known].find(([name]) => fold(name) === fold(color.trim()));
-    patch(key, match ? { color, hex: match[1] } : { color });
-  };
 
   const save = (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -196,30 +184,46 @@ export function ImportView() {
 
             <Options id={fabricList} values={data.products.map((p) => p.fabric)} />
             <Options id={widthList} values={data.products.map((p) => p.width)} />
-            <Options id={colorList} values={suggestions} />
             <div className="grid items-start gap-4 2xl:grid-cols-2">
               {lines.map((l) => (
                 <Card key={l.key}>
                   <CardContent className="flex flex-col gap-4">
-                    <div className="grid grid-cols-[2.5rem_1fr_auto] items-end gap-3 sm:grid-cols-[2.5rem_1fr_17rem_auto]">
-                      <input
-                        type="color"
-                        aria-label="Chọn màu hiển thị"
-                        value={l.hex}
-                        onChange={(e) => patch(l.key, { hex: e.target.value })}
-                        className="h-10 w-10 cursor-pointer rounded-lg border border-input bg-card p-1"
-                      />
-                      <Field label="Tên màu">
-                        {(id) => (
-                          <TextInput
-                            id={id}
-                            list={colorList}
-                            value={l.color}
-                            onChange={(e) => setColor(l.key, e.target.value)}
-                          />
-                        )}
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 sm:grid-cols-[minmax(0,1fr)_17rem_auto]">
+                      <Field label="Màu">
+                        {(id) => {
+                          const chosen = findColor(data, l.color);
+                          return chosen ? (
+                            <div className="flex h-10 items-center justify-between gap-2 rounded-lg border bg-card px-2.5">
+                              <ColorLabel color={chosen} />
+                              <button
+                                type="button"
+                                className="shrink-0 text-sm font-medium text-primary"
+                                onClick={() => patch(l.key, { color: "" })}
+                              >
+                                Đổi màu
+                              </button>
+                            </div>
+                          ) : (
+                            <ColorPicker
+                              id={id}
+                              skip={lines.map((x) => x.color)}
+                              onPick={(c) => patch(l.key, { color: c.name, hex: c.hex })}
+                              onCreate={
+                                canEditColors
+                                  ? (name) =>
+                                      setEditing({
+                                        key: ++editKey,
+                                        id: null,
+                                        name,
+                                        line: l.key,
+                                      })
+                                  : undefined
+                              }
+                            />
+                          );
+                        }}
                       </Field>
-                      <div className="grid grid-cols-2 gap-3 max-sm:order-last max-sm:col-span-3">
+                      <div className="grid grid-cols-2 gap-3 max-sm:order-last max-sm:col-span-2">
                         <Field label="Mẻ nhuộm">
                           {(id) => (
                             <TextInput
@@ -325,6 +329,11 @@ export function ImportView() {
           </CardContent>
         </Card>
       </div>
+      <ColorEditDialog
+        target={editing}
+        onClose={() => setEditing(null)}
+        onSaved={(c) => editing && patch(editing.line, { color: c.name, hex: c.hex })}
+      />
     </>
   );
 }

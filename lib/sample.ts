@@ -1,14 +1,15 @@
 import { createReceipt, createReturn, createSlip, importRolls, saveCustomer } from "./actions";
+import { saveColor } from "./colors";
 import { addSampleDocs } from "./docs";
-import { date, num, toISODate } from "./format";
+import { toISODate } from "./format";
 import {
   createOrder,
   createOrderSlip,
   moveOrder,
+  orderCost,
   receiveOrder,
   slipDraftOf,
   STAGES,
-  UNIT_LABEL,
 } from "./orders";
 import { createPayment, saveSupplier } from "./suppliers";
 import type { Data, Order, OrderLine, Payer, SlipLine, Stage } from "./types";
@@ -23,8 +24,16 @@ export const emptyData = (): Data => ({
     address: "",
     lowRolls: 5,
     core: 0.5,
+    fxRate: 3600,
     slipNote:
       "Quý khách kiểm tra màu, khổ và số ký trước khi cắt; không ráp chung vải khác mẻ nhuộm. Hàng chưa cắt, chưa giặt được đổi trả trong 10 ngày.",
+    tagline: "",
+    address2: "",
+    phone2: "",
+    logo: "",
+    bankBin: "",
+    bankAccount: "",
+    bankHolder: "",
   },
   products: [],
   rolls: [],
@@ -38,6 +47,7 @@ export const emptyData = (): Data => ({
   role: "owner",
   docs: [],
   payments: [],
+  palette: [],
   labels: [
     { id: 1, name: "Đã báo đơn", hex: "#1d5bbf" },
     { id: 2, name: "Cắt mẫu", hex: "#7c3fa6" },
@@ -51,16 +61,9 @@ const ago = (days: number) => {
   return toISODate(t);
 };
 
-/** Vẽ một tờ phiếu viết tay để đơn mẫu có ảnh. */
-function slipPicture(customer: string, day: string, lines: OrderLine[], deposit: number) {
-  const hand = `font-family="Segoe Script,Bradley Hand,Snell Roundhand,cursive" fill="#27336f"`;
-  const rules = Array.from({ length: 9 }, (_, i) => `M50 ${190 + i * 42}H850`).join("");
-  const rows = lines.map(
-    (l, i) =>
-      `<g ${hand} font-size="25"><text x="62" y="${262 + i * 42}">${l.product}</text><text x="250" y="${262 + i * 42}">${l.color}</text><text x="470" y="${262 + i * 42}">${num(l.qty)} ${UNIT_LABEL[l.unit]} x ${num(l.price)}/${l.per}</text></g>`,
-  );
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600"><rect width="900" height="600" fill="#5c5f63"/><g transform="rotate(-1 450 300)"><rect x="20" y="22" width="860" height="560" fill="#e9ea84"/><g font-family="Arial,sans-serif" fill="#b8321f"><text x="50" y="84" font-size="34" font-weight="700">PHIẾU ĐẶT HÀNG</text><text x="850" y="80" font-size="20" text-anchor="end">Phiếu mẫu</text><text x="50" y="146" font-size="20">Khách hàng</text><text x="600" y="146" font-size="20">Ngày</text><g font-size="18" font-weight="700"><text x="62" y="218">Sản phẩm</text><text x="250" y="218">Màu sắc</text><text x="470" y="218">Số lượng, đơn giá</text></g></g><path d="${rules}M50 190V526M236 190V526M456 190V526M850 190V526" fill="none" stroke="#b8321f" stroke-width="1.5"/><g ${hand} font-size="28"><text x="170" y="146">${customer}</text><text x="654" y="146">${date(day)}</text><text x="470" y="${304 + lines.length * 42}">${deposit ? `Cọc: ${num(deposit)}` : "Không cọc"}</text></g>${rows.join("")}</g></svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+/** Danh sách màu mẫu: các màu của kho mẫu, mã đánh theo thứ tự khai báo. */
+export function seedPalette(d: Data) {
+  for (const [name, hex] of Object.entries(COLORS)) saveColor(d, null, { name, hex });
 }
 
 export function addSampleOrders(d: Data) {
@@ -73,7 +76,21 @@ export function addSampleOrders(d: Data) {
     price: number,
     per: OrderLine["per"],
     cost = 0,
-  ): OrderLine => ({ product, color, qty, unit, price, per, cost, actual: 0 });
+  ): OrderLine => {
+    // Giá nhập mẫu ghi bằng tệ (làm tròn nửa tệ), đổi sang đồng theo tỷ giá mặc định.
+    const costCny = Math.round((cost / d.settings.fxRate) * 2) / 2;
+    return {
+      product,
+      color,
+      qty,
+      unit,
+      price,
+      per,
+      cost: Math.round(costCny * d.settings.fxRate),
+      costCny,
+      actual: 0,
+    };
+  };
   const supplier = (name: string, phone: string, note: string) =>
     saveSupplier(d, null, { name, phone, note }).name;
   const knit = supplier("Dệt kim Kha Kiều", "+86 000 0000 001", "Thiệu Hưng, thun và cotton");
@@ -95,7 +112,6 @@ export function addSampleOrders(d: Data) {
     deposit?: number;
     labels?: number[];
     note?: string;
-    photo?: boolean;
     supplier?: string;
     payer?: Payer;
   }) => {
@@ -110,7 +126,7 @@ export function addSampleOrders(d: Data) {
       depositMethod: "bank",
       note: s.note ?? "",
       labels: s.labels ?? [],
-      photos: s.photo === false ? [] : [slipPicture(s.customer, day, s.lines, deposit)],
+      photos: [],
       supplier: s.supplier ? ref(d.suppliers, s.supplier) : null,
       payer: s.payer ?? "shop",
       staffId: null,
@@ -195,8 +211,8 @@ export function addSampleOrders(d: Data) {
     days: 9,
     stage: "arrived",
     lines: [
-      line("DL-420", "Đen", 6, "roll", 92_000, "kg", 68_000),
-      line("DL-420", "Ghi 28#", 4, "roll", 92_000, "kg", 68_000),
+      line("DL-420", "Đen tuyền", 6, "roll", 92_000, "kg", 68_000),
+      line("DL-420", "Xám khói", 4, "roll", 92_000, "kg", 68_000),
     ],
     deposit: 15_000_000,
     labels: told,
@@ -213,7 +229,7 @@ export function addSampleOrders(d: Data) {
     customer: "Đồng phục An Khê",
     days: 8,
     stage: "arrived",
-    lines: [line("TL-165", "Xanh đậm 08#", 3, "roll", 76_000, "kg", 54_000)],
+    lines: [line("TL-165", "Xanh chàm", 3, "roll", 76_000, "kg", 54_000)],
     deposit: 5_000_000,
     labels: told,
     note: "Hàng về đủ 3 cây, đã cân và nhập kho, chờ khách lấy.",
@@ -227,8 +243,8 @@ export function addSampleOrders(d: Data) {
     days: 6,
     stage: "gathered",
     lines: [
-      line("LV-330", "Trắng 51#", 2, "roll", 28_000, "m", 19_000),
-      line("LV-335", "Trắng", 1, "roll", 43_500, "m", 30_000),
+      line("LV-330", "Trắng tuyết", 2, "roll", 28_000, "m", 19_000),
+      line("LV-335", "Trắng sữa", 1, "roll", 43_500, "m", 30_000),
     ],
     deposit: 3_000_000,
     labels: told,
@@ -238,7 +254,7 @@ export function addSampleOrders(d: Data) {
     customer: "Xưởng may Hoàng Lan",
     days: 5,
     stage: "gathered",
-    lines: [line("CS-225", "Trắng tinh 03#", 2, "roll", 169_000, "kg", 121_000)],
+    lines: [line("CS-225", "Trắng tuyết", 2, "roll", 169_000, "kg", 121_000)],
     labels: told,
     supplier: knit,
   });
@@ -246,7 +262,7 @@ export function addSampleOrders(d: Data) {
     customer: "Cơ sở cô Thu",
     days: 4,
     stage: "gathered",
-    lines: [line("TB-200", "Trắng 03#", 10, "roll", 170_000, "kg", 124_000)],
+    lines: [line("TB-200", "Trắng sữa", 10, "roll", 170_000, "kg", 124_000)],
     deposit: 10_000_000,
     labels: [...told, ...label("Gấp")],
     supplier: knit,
@@ -258,9 +274,9 @@ export function addSampleOrders(d: Data) {
     days: 3,
     stage: "reported",
     lines: [
-      line("NB-310", "Đen 1#", 110, "kg", 112_000, "kg", 81_000),
-      line("NB-310", "Trắng 2#", 110, "kg", 112_000, "kg", 81_000),
-      line("NB-310", "Xanh than 56#", 75, "kg", 115_000, "kg", 83_000),
+      line("NB-310", "Đen tuyền", 110, "kg", 112_000, "kg", 81_000),
+      line("NB-310", "Trắng tuyết", 110, "kg", 112_000, "kg", 81_000),
+      line("NB-310", "Xanh chàm", 75, "kg", 115_000, "kg", 83_000),
     ],
     labels: told,
     supplier: fleece,
@@ -270,8 +286,8 @@ export function addSampleOrders(d: Data) {
     days: 2,
     stage: "reported",
     lines: [
-      line("CT-212", "121#", 1, "roll", 158_000, "kg", 112_000),
-      line("CT-212", "126#", 1, "roll", 158_000, "kg", 112_000),
+      line("CT-212", "Đỏ mận", 1, "roll", 158_000, "kg", 112_000),
+      line("CT-212", "Hồng đào", 1, "roll", 158_000, "kg", 112_000),
     ],
     labels: told,
     supplier: knit,
@@ -289,13 +305,22 @@ export function addSampleOrders(d: Data) {
     customer: "Đồ bơi Biển Xanh",
     days: 0,
     stage: "new",
-    lines: [line("LV-330", "Xanh ngọc", 300, "m", 28_000, "m", 19_000)],
-    photo: false,
+    lines: [line("LV-330", "Xanh cổ vịt", 300, "m", 28_000, "m", 19_000)],
     supplier: net,
   });
 
   // Rải thời điểm trong nhật ký để không trùng nhau.
   for (const o of made) {
+    if (o.lines.some((l) => l.costCny > 0)) {
+      // Đơn đã về hoặc xong thì tỷ giá là số thực trả; đơn trước đó còn tạm tính. Vài đơn lệch tỷ giá mặc định.
+      const fx = d.settings.fxRate + (o.stage !== "new" && o.id % 3 === 0 ? 50 : 0);
+      o.fxRate = o.stage === "new" ? 0 : fx;
+      o.fxFinal = o.stage === "arrived" || o.stage === "done";
+      for (const l of o.lines) if (l.costCny > 0) l.cost = Math.round(l.costCny * fx);
+      // Phí vận chuyển và thuế khoảng 3% tiền vải, làm tròn nghìn.
+      const cost = orderCost(o);
+      o.otherCost = o.stage === "new" || !cost ? 0 : Math.round((cost * 0.03) / 1000) * 1000;
+    }
     const start = new Date(`${o.date}T08:30:00`).getTime();
     const step = (Date.now() - start) / (o.log.length + 1);
     o.log.forEach((x, i) => (x.at = new Date(start + i * step).toISOString()));
@@ -323,6 +348,7 @@ const COLORS: Record<string, string> = {
 export function sampleData(): Data {
   const d = emptyData();
   d.sample = true;
+  seedPalette(d);
   /** Mỗi màu: [tên, số cây, số ký quanh mức này]. */
   const stock = (
     code: string,

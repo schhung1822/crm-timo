@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
+import { useCanSee } from "@/components/app/access";
 import { Empty, PageTitle, Picker } from "@/components/app/bits";
 import {
   BarList,
@@ -17,7 +18,19 @@ import { DocumentDialog, type DocRef } from "@/components/app/documents";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { compactMoney, date, kg, money, month, num, sumKg, today } from "@/lib/format";
+import { colorCode, findColor } from "@/lib/colors";
+import {
+  addMonths,
+  compactMoney,
+  date,
+  fold,
+  kg,
+  money,
+  month,
+  num,
+  sumKg,
+  today,
+} from "@/lib/format";
 import { isWaiting, orderReady, orderTotal } from "@/lib/orders";
 import {
   daysSince,
@@ -32,6 +45,7 @@ import {
   type DocKind,
 } from "@/lib/queries";
 import { useData } from "@/lib/store";
+import { ProfitSection } from "./profit-card";
 
 type Row = { name: string; kg: number; total: number };
 
@@ -54,12 +68,6 @@ const DOCS = 5;
 /** Số tháng tối đa trên biểu đồ cột. */
 const SPAN = 6;
 
-/** Cộng `by` tháng vào chuỗi "YYYY-MM". */
-function addMonths(ym: string, by: number) {
-  const d = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + by, 1));
-  return d.toISOString().slice(0, 7);
-}
-
 /** Từng ngày trong tháng, cộng dồn giá trị hàng xuất; tháng này thì dừng ở hôm nay. */
 function days(ym: string, slips: { date: string; total: number }[]): DayPoint[] {
   const now = today();
@@ -71,12 +79,19 @@ function days(ym: string, slips: { date: string; total: number }[]): DayPoint[] 
     const mine = slips.filter((s) => s.date === `${ym}-${day}`);
     const sum = mine.reduce((n, s) => n + s.total, 0);
     total += sum;
-    return { label: `${day}/${ym.slice(5, 7)}`, total, day: sum, count: mine.length };
+    return {
+      label: `${day}/${ym.slice(5, 7)}`,
+      total,
+      day: sum,
+      count: mine.length,
+    };
   });
 }
 
 export function ReportView() {
   const data = useData();
+  // Giá nhập và lãi chỉ cho người xem được mục Nhà cung cấp.
+  const canSeeCost = useCanSee()("suppliers");
   const [ym, setYm] = useState(() => today().slice(0, 7));
   const [doc, setDoc] = useState<DocRef | null>(null);
   useLayoutEffect(() => () => setDoc(null), []);
@@ -129,6 +144,26 @@ export function ReportView() {
     .filter((x) => x.rolls > 0)
     .sort((a, b) => b.value - a.value || b.kg - a.kg);
 
+  // Theo màu trong Danh sách màu: tên hiện kèm mã để đối chiếu với trang Màu sắc.
+  const colorName = (name: string) => {
+    const c = findColor(data, name);
+    return c ? `${colorCode(c)} ${c.name}` : name || "Không ghi màu";
+  };
+  const stockByColor = [
+    ...inStock
+      .reduce((map, r) => {
+        const key = fold(r.color);
+        const x = map.get(key) ?? { name: r.color, rolls: 0, kg: 0 };
+        map.set(key, { ...x, rolls: x.rolls + 1, kg: sumKg([x.kg, r.kg]) });
+        return map;
+      }, new Map<string, { name: string; rolls: number; kg: number }>())
+      .values(),
+  ].sort((a, b) => b.kg - a.kg);
+  const orderedByColor = (name: string) =>
+    data.orders.filter(
+      (o) => o.stage !== "done" && o.lines.some((l) => fold(l.color) === fold(name)),
+    ).length;
+
   // Biểu đồ cột kết thúc ở tháng này, trừ khi đang xem tháng cũ hơn khoảng đó.
   const current = today().slice(0, 7);
   const lastMonth = ym < addMonths(current, 1 - SPAN) ? ym : current;
@@ -148,8 +183,16 @@ export function ReportView() {
 
   const docs = [
     ...slips.map((s) => ({ kind: "slip" as DocKind, ...s, delta: s.total })),
-    ...receipts.map((r) => ({ kind: "receipt" as DocKind, ...r, delta: -r.amount })),
-    ...returns.map((r) => ({ kind: "return" as DocKind, ...r, delta: -r.amount })),
+    ...receipts.map((r) => ({
+      kind: "receipt" as DocKind,
+      ...r,
+      delta: -r.amount,
+    })),
+    ...returns.map((r) => ({
+      kind: "return" as DocKind,
+      ...r,
+      delta: -r.amount,
+    })),
   ].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
 
   // Dòng diễn giải của từng chứng từ lấy từ sổ nợ, để hai nơi luôn nói giống nhau.
@@ -165,7 +208,11 @@ export function ReportView() {
       <div className="grid gap-3 lg:grid-cols-3">
         <Figures className="grid-cols-2">
           <MoneyFigure label="Giá trị tồn kho" value={stockValue} />
-          <Figure label="Cây trong kho" value={inStock.length} title={kg(sumKg(inStock.map((r) => r.kg)))} />
+          <Figure
+            label="Cây trong kho"
+            value={inStock.length}
+            title={kg(sumKg(inStock.map((r) => r.kg)))}
+          />
           <Figure label="Đơn chờ hàng" value={waiting.length} />
           <MoneyFigure label={`Nợ quá ${LATE_DAYS} ngày`} value={lateTotal} />
         </Figures>
@@ -174,6 +221,7 @@ export function ReportView() {
             <Tabs defaultValue="stock" className="gap-3">
               <TabsList className="w-full group-data-horizontal/tabs:h-9">
                 <TabsTrigger value="stock">Tồn kho</TabsTrigger>
+                <TabsTrigger value="colors">Màu trong kho</TabsTrigger>
                 <TabsTrigger value="waiting">Đơn chờ ({waiting.length})</TabsTrigger>
                 <TabsTrigger value="late">Khách nợ ({late.length})</TabsTrigger>
               </TabsList>
@@ -197,6 +245,28 @@ export function ReportView() {
                   {uncosted > 0 && `. ${num(uncosted)} cây chưa ghi giá nhập`}.
                 </p>
               </TabsContent>
+              <TabsContent value="colors">
+                {stockByColor.length === 0 ? (
+                  <p className="text-muted-foreground">Kho đang trống.</p>
+                ) : (
+                  <BarList
+                    rows={stockByColor.slice(0, TOP).map((x) => {
+                      const ordering = orderedByColor(x.name);
+                      return {
+                        key: x.name,
+                        name: colorName(x.name),
+                        value: x.kg,
+                        text: kg(x.kg),
+                        note: `${num(x.rolls)} cây${ordering ? `, ${ordering} đơn đặt` : ""}`,
+                      };
+                    })}
+                  />
+                )}
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Tồn kho theo màu trong Danh sách màu
+                  {stockByColor.length > TOP && `, còn ${stockByColor.length - TOP} màu nữa`}.
+                </p>
+              </TabsContent>
               <TabsContent value="waiting">
                 {waiting.length === 0 ? (
                   <p className="text-muted-foreground">Không có đơn nào đang chờ hàng.</p>
@@ -212,7 +282,8 @@ export function ReportView() {
                       }))}
                     />
                     <p className="mt-3 text-xs text-muted-foreground">
-                      Bán tạm tính {compactMoney(waiting.reduce((n, o) => n + (orderTotal(o) ?? 0), 0))}
+                      Bán tạm tính{" "}
+                      {compactMoney(waiting.reduce((n, o) => n + (orderTotal(o) ?? 0), 0))}
                       {waiting.length > TOP && `, còn ${waiting.length - TOP} đơn nữa`}.
                     </p>
                   </>
@@ -255,8 +326,8 @@ export function ReportView() {
         <MoneyFigure label="Hàng trả, giảm trừ" value={back} />
         <MoneyFigure label="Công nợ thay đổi" value={sold - paid - back} />
         <p className="col-span-full bg-card px-3.5 py-2 text-xs text-muted-foreground">
-          {slips.length} phiếu, {slips.reduce((n, s) => n + slipRolls(s), 0)} cây, {kg(soldKg)}. Bình
-          quân {money(soldKg ? Math.round(sold / soldKg) : 0)}/kg.
+          {slips.length} phiếu, {slips.reduce((n, s) => n + slipRolls(s), 0)} cây, {kg(soldKg)}.
+          Bình quân {money(soldKg ? Math.round(sold / soldKg) : 0)}/kg.
         </p>
       </Figures>
 
@@ -269,7 +340,12 @@ export function ReportView() {
                 <TabsTrigger value="days">Từng ngày</TabsTrigger>
               </TabsList>
               <TabsContent value="months">
-                <MonthColumns points={shown} series={["Xuất", "Thu"]} selected={ym} onSelect={setYm} />
+                <MonthColumns
+                  points={shown}
+                  series={["Xuất", "Thu"]}
+                  selected={ym}
+                  onSelect={setYm}
+                />
               </TabsContent>
               <TabsContent value="days">
                 <MonthRibbon key={ym} title="Hàng xuất cộng dồn" points={days(ym, slips)} />
@@ -283,11 +359,16 @@ export function ReportView() {
               <TabsList className="w-full group-data-horizontal/tabs:h-9">
                 <TabsTrigger value="customers">Khách mua nhiều</TabsTrigger>
                 <TabsTrigger value="fabrics">Vải bán chạy</TabsTrigger>
+                <TabsTrigger value="colors">Theo màu</TabsTrigger>
               </TabsList>
               <TabsContent value="customers">
                 <Ranking
                   rows={rank(
-                    slips.map((s) => ({ name: nameOf(s.customerId), kg: slipNet(s), total: s.total })),
+                    slips.map((s) => ({
+                      name: nameOf(s.customerId),
+                      kg: slipNet(s),
+                      total: s.total,
+                    })),
                   )}
                 />
               </TabsContent>
@@ -295,7 +376,24 @@ export function ReportView() {
                 <Ranking
                   rows={rank(
                     slips.flatMap((s) =>
-                      s.lines.map((l) => ({ name: l.label, kg: lineNet(l), total: lineTotal(l) })),
+                      s.lines.map((l) => ({
+                        name: l.label,
+                        kg: lineNet(l),
+                        total: lineTotal(l),
+                      })),
+                    ),
+                  )}
+                />
+              </TabsContent>
+              <TabsContent value="colors">
+                <Ranking
+                  rows={rank(
+                    slips.flatMap((s) =>
+                      s.lines.map((l) => ({
+                        name: colorName(l.color),
+                        kg: lineNet(l),
+                        total: lineTotal(l),
+                      })),
                     ),
                   )}
                 />
@@ -304,6 +402,8 @@ export function ReportView() {
           </CardContent>
         </Card>
       </div>
+
+      {canSeeCost && <ProfitSection ym={ym} />}
 
       <h2 className="mt-6 mb-2 font-semibold">Chứng từ trong tháng</h2>
       {docs.length === 0 ? (
@@ -324,7 +424,9 @@ export function ReportView() {
                       {KIND_LABEL[d.kind]} {d.no}, {date(d.date)}
                     </span>
                   </span>
-                  <span className="truncate text-muted-foreground max-lg:hidden">{details.get(d.id)}</span>
+                  <span className="truncate text-muted-foreground max-lg:hidden">
+                    {details.get(d.id)}
+                  </span>
                   <span className={cn("text-right font-medium", d.delta < 0 && "text-primary")}>
                     {d.delta > 0 ? "+" : "−"}
                     {money(Math.abs(d.delta))}

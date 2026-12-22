@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import { cn } from "cn";
-import { PlusIcon, TrashIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PlusIcon } from "lucide-react";
 import { Confirm, Field, MoneyInput, Picker, TextInput, useLast } from "@/components/app/bits";
 import {
   findDuplicate,
@@ -12,30 +11,24 @@ import {
 } from "@/components/app/party-combobox";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { date, digits, kg, money, num, today } from "@/lib/format";
+import { digits, money, today } from "@/lib/format";
 import {
   createOrder,
   lastSale,
-  lineStock,
-  orderCost,
-  orderProfit,
   orderTotal,
-  parseQty,
-  PAYER_LABEL,
   PHONE_DIGITS,
-  qtyNum,
   STAGES,
-  UNIT_LABEL,
   updateOrder,
 } from "@/lib/orders";
-import { balanceOf, METHOD_LABEL } from "@/lib/queries";
-import { deletePhotos, savePhotos } from "@/lib/photos";
+import { balanceOf, METHOD_LABEL, stockOf } from "@/lib/queries";
 import { staffOptions, useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { Order, OrderLine, Payer, Receipt, Stage } from "@/lib/types";
+import type { Order, Receipt, Stage } from "@/lib/types";
 import { LabelPicker } from "./labels";
-import { PhotoPicker, type DraftPhoto } from "./photos";
+import { blankGroup, type Group, groupsOf, linesOf } from "./lines";
+import { ProductGroupCard } from "./product-group";
+import type { ProductOption } from "./product-input";
 
 /**
  * Đơn đang mở trong form: đơn mới ở một trạng thái (có thể chọn sẵn khách), đơn có sẵn để sửa,
@@ -44,9 +37,8 @@ import { PhotoPicker, type DraftPhoto } from "./photos";
 export type FormTarget = { stage: Stage; customerId?: number } | { order: Order } | { copy: Order };
 
 type NewCustomer = { name: string; phone: string; address: string };
-type NewSupplier = { name: string; phone: string };
 
-/** Khung nhập khách hay nhà cung cấp mới, thay cho ô chọn trong danh sách. */
+/** Khung nhập khách mới, thay cho ô chọn trong danh sách. */
 function NewPartyBox({
   title,
   backLabel,
@@ -79,67 +71,17 @@ function NewPartyBox({
   );
 }
 
-type Line = Omit<OrderLine, "qty" | "actual"> & {
-  key: number;
-  qty: string;
-  actual: string;
-  /** Giá chưa do người dùng gõ tay, nên được thay bằng giá lần trước của khách */
-  auto: boolean;
-  /** Mã đơn hoặc phiếu mà giá đang điền được lấy từ đó; null khi không phải giá tự điền */
-  from: string | null;
-};
-
-const blankLine = (key: number, like?: Line): Line => ({
-  key,
-  product: like?.product ?? "",
-  color: "",
-  qty: "",
-  unit: like?.unit ?? "roll",
-  price: like?.price ?? 0,
-  cost: like?.cost ?? 0,
-  per: like?.per ?? "kg",
-  actual: "",
-  auto: true,
-  from: like?.from ?? null,
-});
-
-const UNITS = (["roll", "kg", "m"] as const).map((value) => ({ value, label: UNIT_LABEL[value] }));
-const PERS = (["kg", "m"] as const).map((value) => ({ value, label: `/${value}` }));
-const PAYERS = (["shop", "customer"] as const).map((value) => ({ value, label: PAYER_LABEL[value] }));
 const METHODS = (["bank", "cash"] as const).map((value) => ({ value, label: METHOD_LABEL[value] }));
-const numberText = (n: number) => (n ? qtyNum(n) : "");
-
-/** Cho biết kho còn bao nhiêu cây của mã và màu đang gõ, để quyết định lấy sẵn hay đặt nhà cung cấp. */
-function StockHint({
-  line,
-  orderId,
-}: {
-  line: Pick<OrderLine, "product" | "color">;
-  orderId: number | null;
-}) {
-  const data = useData();
-  if (!line.product.trim()) return <span />;
-  const { product, color, rolls, kg: weight } = lineStock(data, line, orderId);
-  const text = !product
-    ? "Kho chưa có mã này"
-    : rolls.length
-      ? `Kho còn ${rolls.length} cây, ${kg(weight)}${line.color.trim() ? "" : " (mọi màu)"}`
-      : line.color.trim() && !color
-        ? "Kho chưa có màu này"
-        : "Kho đã hết";
-  return (
-    <span className={cn(rolls.length ? "font-medium text-primary" : "text-muted-foreground")}>
-      {text}
-    </span>
-  );
-}
 
 export function OrderFormDialog({
   target,
   onClose,
+  onSaved,
 }: {
   target: FormTarget | null;
   onClose: () => void;
+  /** Vừa lên một đơn mới xong (không gọi khi chỉ sửa đơn) */
+  onSaved?: (order: Order) => void;
 }) {
   const shown = useLast(target);
   const dirty = useRef(false);
@@ -157,17 +99,22 @@ export function OrderFormDialog({
       }}
     >
       <DialogContent
-        className="sm:max-w-5xl"
+        className="sm:max-w-2xl"
         bodyClassName="flex flex-col gap-0 overflow-hidden p-0 max-md:pt-0"
       >
         {shown && (
-          <OrderForm target={shown} close={onClose} onDirty={(on) => (dirty.current = on)} />
+          <OrderForm
+            target={shown}
+            close={onClose}
+            onSaved={onSaved}
+            onDirty={(on) => (dirty.current = on)}
+          />
         )}
         <Confirm
           open={asking}
           onOpenChange={setAsking}
           title="Bỏ phần đang nhập?"
-          body="Ảnh và thông tin vừa nhập chưa được lưu."
+          body="Thông tin vừa nhập chưa được lưu."
           action="Bỏ, không lưu"
           onConfirm={onClose}
         />
@@ -179,10 +126,12 @@ export function OrderFormDialog({
 function OrderForm({
   target,
   close,
+  onSaved,
   onDirty,
 }: {
   target: FormTarget;
   close: () => void;
+  onSaved?: (order: Order) => void;
   onDirty: (dirty: boolean) => void;
 }) {
   const data = useData();
@@ -191,10 +140,9 @@ function OrderForm({
   // Nhân viên chỉ xem đơn của mình thì đơn nào cũng đứng tên chính họ, không có ô chọn.
   const ownOnly = !!me?.ownOrdersOnly;
   const order = "order" in target ? target.order : null;
-  // Đặt lại như đơn cũ: chép khách, hàng, nhà cung cấp; cọc, ảnh, nhãn, ghi chú để trống.
+  // Đặt lại như đơn cũ: chép khách, hàng, nhà cung cấp (ngầm); cọc, ảnh, nhãn, ghi chú để trống.
   const copy = "copy" in target ? target.copy : null;
   const base = order ?? copy;
-  const listId = useId();
   const [initial] = useState(() => ({
     staffId: order ? order.staffId : (me?.id ?? null),
     customerId: base?.customerId ?? ("stage" in target ? (target.customerId ?? null) : null),
@@ -204,42 +152,36 @@ function OrderForm({
     deposit: order?.deposit ?? 0,
     depositMethod: (data.receipts.find((r) => order && r.orderId === order.id)?.method ??
       "bank") as Receipt["method"],
-    supplierId: base?.supplierId ?? null,
-    newSupplier: null as NewSupplier | null,
-    payer: (base?.payer ?? "shop") as Payer,
     note: order?.note ?? "",
     labels: order?.labels ?? [],
-    lines: base?.lines.length
-      ? base.lines.map((l, key): Line => ({
-          ...l,
-          key,
-          qty: numberText(l.qty),
-          actual: order ? numberText(l.actual) : "",
-          auto: false,
-          from: null,
-        }))
-      : [blankLine(0)],
-    photos: (order?.photos ?? []).map((id): DraftPhoto => ({ key: id, id })),
+    groups: base?.lines.length ? groupsOf(base.lines, !!order) : [blankGroup()],
   }));
   const [form, setForm] = useState(initial);
-  const [saving, setSaving] = useState(false);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
-  const setLine = (key: number, patch: Partial<Line>) =>
-    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }));
+  const setGroup = (key: number, patch: Partial<Group>) =>
+    setForm((f) => ({ ...f, groups: f.groups.map((g) => (g.key === key ? { ...g, ...patch } : g)) }));
 
-  /** Điền giá lần trước của khách cho một dòng, trừ khi người dùng đã tự gõ giá. */
-  const fill = (l: Line, customerId: number | undefined): Line => {
-    if (l.price && !l.auto) return l;
-    const sale = customerId === undefined ? null : lastSale(data, customerId, l, order?.id ?? null);
-    if (sale) return { ...l, price: sale.price, per: sale.per, auto: true, from: sale.no };
-    return l.from ? { ...l, price: 0, from: null } : l;
+  /** Điền giá lần trước của khách cho một mã, trừ khi người dùng đã tự gõ giá. */
+  const fill = (g: Group, customerId: number | undefined): Group => {
+    if (g.price && !g.auto) return g;
+    const sale =
+      customerId === undefined
+        ? null
+        : lastSale(
+            data,
+            customerId,
+            { product: g.product, color: g.colors[0]?.name ?? "", unit: g.unit },
+            order?.id ?? null,
+          );
+    if (sale) return { ...g, price: sale.price, per: sale.per, auto: true, from: sale.no };
+    return g.from ? { ...g, price: 0, from: null } : g;
   };
-  const refill = (key: number, patch: Partial<Line>) =>
+  const refill = (key: number, patch: Partial<Group>) =>
     setForm((f) => {
       const id = f.customerId ?? undefined;
       return {
         ...f,
-        lines: f.lines.map((l) => (l.key === key ? fill({ ...l, ...patch }, id) : l)),
+        groups: f.groups.map((g) => (g.key === key ? fill({ ...g, ...patch }, id) : g)),
       };
     });
   const setCustomer = (id: number | null) =>
@@ -247,7 +189,7 @@ function OrderForm({
       ...f,
       customerId: id,
       newCustomer: null,
-      lines: f.lines.map((l) => fill(l, id ?? undefined)),
+      groups: f.groups.map((g) => fill(g, id ?? undefined)),
     }));
   /** Chữ đang gõ trong ô tìm: giống số điện thoại thì điền vào ô số, không thì vào ô tên. */
   const startCustomer = (typed: string) =>
@@ -257,85 +199,79 @@ function OrderForm({
       newCustomer: looksLikePhone(typed)
         ? { name: "", phone: typed, address: "" }
         : { name: typed, phone: "", address: "" },
-      lines: f.lines.map((l) => fill(l, undefined)),
+      groups: f.groups.map((g) => fill(g, undefined)),
     }));
   const setNewCustomer = (patch: Partial<NewCustomer>) =>
     setForm((f) => (f.newCustomer ? { ...f, newCustomer: { ...f.newCustomer, ...patch } } : f));
-  const setNewSupplier = (patch: Partial<NewSupplier>) =>
-    setForm((f) => (f.newSupplier ? { ...f, newSupplier: { ...f.newSupplier, ...patch } } : f));
-
   useEffect(() => {
     onDirty(form !== initial);
     return () => onDirty(false);
   }, [form, initial, onDirty]);
 
-  const lines = form.lines.map(
-    ({ product, color, unit, price, cost, per, qty, actual }): OrderLine => ({
-    product,
-    color,
-    unit,
-    price,
-    cost,
-    per,
-    qty: parseQty(qty),
-    actual: unit === per ? 0 : parseQty(actual),
-    }),
-  );
+  const lines = useMemo(() => linesOf(form.groups), [form.groups]);
   const filled = { lines: lines.filter((l) => l.product || l.qty || l.price) };
   const total = orderTotal(filled);
-  const cost = orderCost(filled);
-  const profit = orderProfit(filled);
+  // Gợi ý mã hàng: mã trong kho, rồi mã từng được đặt mà kho chưa có.
+  const options = useMemo<ProductOption[]>(() => {
+    const inStock = data.products.map((p): ProductOption => {
+      const s = stockOf(data, p);
+      return {
+        code: p.code,
+        detail: [p.fabric, p.width && `khổ ${p.width}`].filter(Boolean).join(", "),
+        // Kho gần như luôn hết hàng, nên chỉ ghi chú khi thật sự còn cây để bán ngay.
+        note: s.rolls ? `kho còn ${s.rolls} cây` : "",
+      };
+    });
+    const known = new Set(inStock.map((o) => o.code.toLowerCase()));
+    const ordered = new Set<string>();
+    for (const o of data.orders)
+      for (const l of o.lines) {
+        const code = l.product.trim();
+        if (code && !known.has(code.toLowerCase())) ordered.add(code);
+      }
+    return [
+      ...inStock,
+      ...[...ordered].map((code) => ({ code, detail: "", note: "mã mới" })),
+    ];
+  }, [data]);
   const customer = data.customers.find((c) => c.id === form.customerId);
   const owed = customer ? balanceOf(data, customer) : 0;
-  const supplier = data.suppliers.find((s) => s.id === form.supplierId);
   const customers: PartyOption[] = data.customers.map((c) => ({ ...c, detail: c.address }));
-  const suppliers: PartyOption[] = data.suppliers.map((s) => ({ ...s, detail: s.note }));
   const nc = form.newCustomer;
-  const ns = form.newSupplier;
   // Khách "mới" thật ra đã có: báo ngay để chọn lại, khỏi tạo hai hồ sơ cho một người.
   const sameCustomer = nc && findDuplicate(data.customers, nc.name, nc.phone, PHONE_DIGITS);
-  const sameSupplier = ns && findDuplicate(data.suppliers, ns.name, "", PHONE_DIGITS);
 
-  const submit = async () => {
-    if (saving) return;
+  const submit = () => {
     const party = form.newCustomer ?? (form.customerId !== null ? { id: form.customerId } : null);
+    const bare = form.groups.find((g) => g.product.trim() && g.colors.length === 0);
     if (!party)
       return toast(
         "Chưa chọn khách hàng. Gõ tên hoặc số điện thoại để tìm, hoặc thêm khách mới.",
         "error",
       );
-    setSaving(true);
-    const fresh = form.photos.flatMap((p) => (p.picture ? [p.picture] : []));
-    let ids: string[];
-    try {
-      ids = await savePhotos(fresh);
-    } catch {
-      setSaving(false);
-      return toast("Không lưu được ảnh, có thể máy đã hết chỗ trống.", "error");
-    }
-    let next = 0;
-    const photos = form.photos.map((p) => p.id ?? ids[next++]);
+    if (bare)
+      return toast(`Chưa chọn màu và số lượng cho mã ${bare.product.trim()}.`, "error");
     const input = {
       customer: party,
       date: form.date,
       stage: form.stage,
       deposit: form.deposit,
       depositMethod: form.depositMethod,
-      supplier: form.newSupplier ?? (form.supplierId !== null ? { id: form.supplierId } : null),
-      payer: form.payer,
+      // Nhân viên bán hàng không điền nhà cung cấp; đơn sửa hay đặt lại giữ nguyên của đơn gốc.
+      supplier: base?.supplierId != null ? { id: base.supplierId } : null,
+      payer: base?.payer ?? ("shop" as const),
       note: form.note,
       labels: form.labels,
       lines,
-      photos,
+      // Ảnh phiếu giấy không còn nhập ở đây (đính vào nhật ký đơn); đơn cũ có ảnh thì giữ nguyên.
+      photos: order?.photos ?? [],
       staffId: ownOnly && me ? me.id : form.staffId,
     };
     const saved = attempt((d) => (order ? updateOrder(d, order.id, input) : createOrder(d, input)));
-    setSaving(false);
-    if (!saved) return void deletePhotos(ids).catch(() => {});
-    if (order) void deletePhotos(order.photos.filter((id) => !photos.includes(id))).catch(() => {});
-    for (const p of form.photos) if (p.url) URL.revokeObjectURL(p.url);
+    if (!saved) return;
     toast(order ? `Đã lưu ${saved.no}.` : `Đã lên đơn ${saved.no} cho ${saved.customer}.`);
     close();
+    if (!order) onSaved?.(saved);
   };
 
   return (
@@ -343,7 +279,7 @@ function OrderForm({
       className="flex min-h-0 flex-col"
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        submit();
       }}
     >
       <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
@@ -351,16 +287,7 @@ function OrderForm({
           {order ? `Sửa ${order.no}` : copy ? `Đơn mới, chép từ ${copy.no}` : "Đơn đặt hàng mới"}
         </DialogTitle>
       </DialogHeader>
-      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div className="md:sticky md:top-0">
-          <PhotoPicker
-            photos={form.photos}
-            onAdd={(added) => setForm((f) => ({ ...f, photos: [...f.photos, ...added] }))}
-            onRemove={(key) =>
-              setForm((f) => ({ ...f, photos: f.photos.filter((p) => p.key !== key) }))
-            }
-          />
-        </div>
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
         <div className="flex min-w-0 flex-col gap-4">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
             {nc ? (
@@ -454,219 +381,33 @@ function OrderForm({
 
           <fieldset className="flex min-w-0 flex-col gap-3">
             <legend className="mb-1.5 text-sm font-medium">Hàng đặt</legend>
-            {form.lines.map((l, i) => {
-              const name = `dòng ${i + 1}`;
-              const sale =
-                customer && l.product.trim()
-                  ? lastSale(data, customer.id, l, order?.id ?? null)
-                  : null;
-              const same = sale && sale.price === l.price && sale.per === l.per;
-              return (
-                <div key={l.key} className="flex flex-col gap-2 rounded-xl border p-3">
-                  <div className="flex gap-2">
-                    <TextInput
-                      aria-label={`Sản phẩm, ${name}`}
-                      placeholder="Sản phẩm"
-                      list={`${listId}-hang`}
-                      value={l.product}
-                      onChange={(e) => refill(l.key, { product: e.target.value })}
-                    />
-                    <TextInput
-                      aria-label={`Màu sắc, ${name}`}
-                      placeholder="Màu sắc"
-                      value={l.color}
-                      onChange={(e) => refill(l.key, { color: e.target.value })}
-                    />
-                    {form.lines.length > 1 && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="size-10"
-                        aria-label={`Bỏ ${name}`}
-                        onClick={() => set({ lines: form.lines.filter((x) => x.key !== l.key) })}
-                      >
-                        <TrashIcon />
-                      </Button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(0,1.4fr)_4.25rem] gap-2">
-                    <TextInput
-                      aria-label={`Số lượng, ${name}`}
-                      placeholder="SL"
-                      inputMode="decimal"
-                      className="text-right"
-                      value={l.qty}
-                      onChange={(e) => setLine(l.key, { qty: e.target.value })}
-                    />
-                    <Picker
-                      label={`Đơn vị, ${name}`}
-                      value={l.unit}
-                      options={UNITS}
-                      onChange={(unit) =>
-                        // Đặt theo ký hay mét thì thường tính tiền theo chính đơn vị đó.
-                        refill(l.key, { unit, per: unit === "roll" ? l.per : unit })
-                      }
-                    />
-                    <MoneyInput
-                      aria-label={`Đơn giá, ${name}`}
-                      placeholder="Giá bán"
-                      value={l.price}
-                      onChange={(price) => setLine(l.key, { price, auto: false, from: null })}
-                    />
-                    <Picker
-                      label={`Giá tính theo, ${name}`}
-                      value={l.per}
-                      options={PERS}
-                      onChange={(per) => setLine(l.key, { per })}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <StockHint line={l} orderId={order?.id ?? null} />
-                    <label className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                      Giá nhập
-                      <MoneyInput
-                        className="w-28 text-foreground"
-                        value={l.cost}
-                        onChange={(cost) => setLine(l.key, { cost })}
-                      />
-                    </label>
-                  </div>
-                  {sale && (
-                    <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
-                      <span>
-                        {same
-                          ? "Giá lần trước của khách này"
-                          : `Lần trước khách này mua ${num(sale.price)} đ/${sale.per}`}
-                        , {sale.no} ngày {date(sale.date)}
-                      </span>
-                      {!same && (
-                        <button
-                          type="button"
-                          className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
-                          onClick={() =>
-                            setLine(l.key, {
-                              price: sale.price,
-                              per: sale.per,
-                              auto: true,
-                              from: sale.no,
-                            })
-                          }
-                        >
-                          Dùng giá này
-                        </button>
-                      )}
-                    </p>
-                  )}
-                  {l.unit !== l.per && (
-                    <label className="flex items-center justify-between gap-3 text-muted-foreground">
-                      <span>Số {l.per === "kg" ? "ký" : "mét"} thực về, điền khi hàng tới</span>
-                      <TextInput
-                        inputMode="decimal"
-                        className="w-28 shrink-0 text-right text-foreground"
-                        value={l.actual}
-                        onChange={(e) => setLine(l.key, { actual: e.target.value })}
-                      />
-                    </label>
-                  )}
-                </div>
-              );
-            })}
+            <p className="-mt-2 text-muted-foreground">
+              Chọn mã từng có trong kho, rồi chọn màu và số cây. Bộ phận đặt hàng sẽ đối soát và đặt nhà cung cấp.
+            </p>
+            {form.groups.map((g, i) => (
+              <ProductGroupCard
+                key={g.key}
+                group={g}
+                index={i}
+                customerId={form.customerId}
+                orderId={order?.id ?? null}
+                options={options}
+                removable={form.groups.length > 1}
+                onPatch={(patch) => setGroup(g.key, patch)}
+                onRefill={(patch) => refill(g.key, patch)}
+                onRemove={() => set({ groups: form.groups.filter((x) => x.key !== g.key) })}
+              />
+            ))}
             <Button
               type="button"
               variant="outline"
               className="h-10 self-start"
-              onClick={() =>
-                set({
-                  lines: [
-                    ...form.lines,
-                    blankLine(Math.max(...form.lines.map((l) => l.key)) + 1, form.lines.at(-1)),
-                  ],
-                })
-              }
+              onClick={() => set({ groups: [...form.groups, blankGroup(form.groups.at(-1))] })}
             >
               <PlusIcon />
-              Thêm dòng
+              Thêm mã hàng
             </Button>
           </fieldset>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            {ns ? (
-              <NewPartyBox
-                title="Nhà cung cấp mới"
-                backLabel="Chọn có sẵn"
-                onBack={() => set({ newSupplier: null })}
-              >
-                <TextInput
-                  aria-label="Tên nhà cung cấp mới"
-                  placeholder="Tên nhà cung cấp"
-                  autoFocus={!ns.name}
-                  value={ns.name}
-                  onChange={(e) => setNewSupplier({ name: e.target.value })}
-                />
-                <TextInput
-                  aria-label="Số điện thoại nhà cung cấp mới"
-                  placeholder="Số điện thoại (không bắt buộc)"
-                  type="tel"
-                  inputMode="tel"
-                  autoFocus={!!ns.name}
-                  value={ns.phone}
-                  onChange={(e) => setNewSupplier({ phone: e.target.value })}
-                />
-                {sameSupplier && (
-                  <p className="text-sm">
-                    Đã có nhà cung cấp {sameSupplier.name}.{" "}
-                    <button
-                      type="button"
-                      onClick={() => set({ supplierId: sameSupplier.id, newSupplier: null })}
-                      className="font-medium text-primary outline-none hover:underline focus-visible:underline"
-                    >
-                      Chọn nhà cung cấp này
-                    </button>
-                  </p>
-                )}
-              </NewPartyBox>
-            ) : (
-              <Field
-                label="Nhà cung cấp"
-                hint={
-                  supplier
-                    ? [supplier.phone, supplier.note].filter(Boolean).join(" · ")
-                    : "Để trống nếu lấy hàng có sẵn trong kho"
-                }
-              >
-                {(id) => (
-                  <PartyCombobox
-                    id={id}
-                    items={suppliers}
-                    value={form.supplierId}
-                    onChange={(supplierId) => set({ supplierId })}
-                    onCreate={(typed) =>
-                      set({
-                        supplierId: null,
-                        newSupplier: looksLikePhone(typed)
-                          ? { name: "", phone: typed }
-                          : { name: typed, phone: "" },
-                      })
-                    }
-                    createLabel="Thêm nhà cung cấp mới"
-                    placeholder="Gõ tên để tìm"
-                  />
-                )}
-              </Field>
-            )}
-            {(supplier || ns) && (
-              <Field label="Tiền vải trả nhà cung cấp">
-                {(id) => (
-                  <Picker
-                    id={id}
-                    value={form.payer}
-                    options={PAYERS}
-                    onChange={(payer) => set({ payer })}
-                  />
-                )}
-              </Field>
-            )}
-          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <Field
@@ -728,32 +469,20 @@ function OrderForm({
       </div>
       <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/50 p-4">
         <p>
-          {total !== null && (
+          {total !== null ? (
             <>
               Tổng <b>{money(total)}</b>
             </>
-          )}
-          {!!cost && (
-            <span className="block text-muted-foreground">
-              Tiền vải nhập {money(cost)}
-              {profit !== null && `, lãi tạm tính ${money(profit)}`}
-            </span>
+          ) : (
+            filled.lines.length > 0 && (
+              <span className="text-muted-foreground">Tổng tiền tính khi hàng về</span>
+            )
           )}
         </p>
-        <Button type="submit" className="h-10 px-4" disabled={saving}>
+        <Button type="submit" className="h-11 px-4 sm:h-10">
           {order ? "Lưu thay đổi" : "Lưu đơn"}
         </Button>
       </div>
-      <datalist id={`${listId}-hang`}>
-        {[
-          ...new Set([
-            ...data.products.map((p) => p.code),
-            ...data.orders.flatMap((o) => o.lines.map((l) => l.product)),
-          ]),
-        ].map((code) => (
-          <option key={code} value={code} />
-        ))}
-      </datalist>
     </form>
   );
 }

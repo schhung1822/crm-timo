@@ -15,7 +15,8 @@ import {
 } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { date, matches } from "@/lib/format";
+import { colorCode } from "@/lib/colors";
+import { date, fold, matches } from "@/lib/format";
 import { addPhotos, PhotoDrafts } from "@/components/app/photo-gallery";
 import { addProof, isWaiting, moveOrder, needsProof, stageLabel } from "@/lib/orders";
 import { staffName, useStaff } from "@/lib/staff";
@@ -26,6 +27,7 @@ import type { Order, Stage } from "@/lib/types";
 import { Board } from "./board";
 import { OrderDetail } from "./order-detail";
 import { OrderFormDialog, type FormTarget } from "./order-form";
+import { OrderSlipDialog } from "./order-slip";
 import { ReceiveDialog, type ReceiveTarget } from "./receive";
 import { OrderTable } from "./table";
 
@@ -35,6 +37,7 @@ export function OrdersView() {
   const [view, setView] = useState<"board" | "table">("board");
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState(0);
+  const [paletteId, setPaletteId] = useState(0);
   // -1 = mọi người, 0 = chưa giao cho ai, còn lại là mã tài khoản
   const [staffFilter, setStaffFilter] = useState(-1);
   const me = useSessionUser();
@@ -44,9 +47,11 @@ export function OrdersView() {
   const [target, setTarget] = useState<FormTarget | null>(null);
   const [pending, setPending] = useState<{ order: Order; to: Stage } | null>(null);
   const [receiving, setReceiving] = useState<ReceiveTarget | null>(null);
+  // Đơn vừa lên xong: hiện phiếu điện tử ngay để gửi khách.
+  const [slipId, setSlipId] = useState<number | null>(null);
   // Ảnh xác minh chọn sẵn trong hộp hỏi chuyển trạng thái.
   const [proof, setProof] = useState<File[]>([]);
-  // Mở từ màn hình "Hôm nay": bật sẵn chi tiết đúng đơn đó.
+  // Mở từ trang Tổng quan: bật sẵn chi tiết đúng đơn đó.
   const router = useRouter();
   const params = useSearchParams();
   const fromLink = params.get("don");
@@ -66,6 +71,13 @@ export function OrdersView() {
       if (c) setTarget({ stage: "new", customerId: c.id });
     }
   }
+  // Mở từ nút "Lên đơn" ở Tổng quan: bật sẵn form đơn mới.
+  const wantsNew = !readOnly && params.get("moi") === "1";
+  const [appliedNew, setAppliedNew] = useState(false);
+  if (wantsNew !== appliedNew) {
+    setAppliedNew(wantsNew);
+    if (wantsNew) setTarget({ stage: "new" });
+  }
   const closeDetail = () => {
     setOpenId(null);
     if (fromLink) router.replace("/dat-hang");
@@ -75,10 +87,12 @@ export function OrdersView() {
     () => () => {
       setApplied(null);
       setAppliedCustomer(null);
+      setAppliedNew(false);
       setOpenId(null);
       setTarget(null);
       setPending(null);
       setReceiving(null);
+      setSlipId(null);
     },
     [],
   );
@@ -87,6 +101,8 @@ export function OrdersView() {
   const detail = useLast(open);
   // Nhãn đang lọc có thể vừa bị xoá.
   const activeLabel = data.labels.some((l) => l.id === label) ? label : 0;
+  // Màu đang lọc có thể vừa bị xoá khỏi danh sách.
+  const wantedColor = data.palette.find((c) => c.id === paletteId);
   // Người đang lọc: những ai có đơn, cộng tài khoản đang hoạt động.
   const staffIds = [
     ...new Set([
@@ -99,6 +115,7 @@ export function OrdersView() {
     (o) =>
       (!activeLabel || o.labels.includes(activeLabel)) &&
       (activeStaff === -1 || (o.staffId ?? 0) === activeStaff) &&
+      (!wantedColor || o.lines.some((l) => fold(l.color) === fold(wantedColor.name))) &&
       matches(
         query,
         o.customer,
@@ -193,13 +210,30 @@ export function OrdersView() {
         </p>
       )}
 
-      <div className="mb-4 flex gap-2">
+      <div className="mb-4 flex flex-wrap gap-2">
         <SearchInput
           label="Tìm khách, mã hàng, màu"
           value={query}
           onChange={setQuery}
-          className="min-w-0 flex-1 sm:max-w-sm"
+          className="min-w-0 basis-full sm:max-w-sm sm:basis-0 sm:flex-1"
         />
+        {data.palette.length > 0 && (
+          <Picker
+            label="Lọc theo màu"
+            value={wantedColor ? wantedColor.id : 0}
+            onChange={setPaletteId}
+            options={[
+              { value: 0, label: "Mọi màu" },
+              ...[...data.palette]
+                .sort((a, b) => a.code - b.code)
+                .map((c) => ({
+                  value: c.id,
+                  label: `${colorCode(c)} ${c.name}`,
+                })),
+            ]}
+            className="w-36 sm:w-44"
+          />
+        )}
         {data.labels.length > 0 && (
           <Picker
             label="Lọc theo nhãn"
@@ -220,7 +254,10 @@ export function OrdersView() {
             options={[
               { value: -1, label: "Mọi người" },
               { value: 0, label: "Chưa giao" },
-              ...staffIds.map((id) => ({ value: id, label: staffName(staff, id) || "…" })),
+              ...staffIds.map((id) => ({
+                value: id,
+                label: staffName(staff, id) || "…",
+              })),
             ]}
             className="w-32 sm:w-44"
           />
@@ -238,7 +275,11 @@ export function OrdersView() {
         <OrderTable orders={orders} onOpen={setOpenId} onMove={askMove} />
       )}
 
-      <DetailDialog open={!!open} onClose={closeDetail} className="sm:max-w-5xl">
+      <DetailDialog
+        open={!!open}
+        onClose={closeDetail}
+        className="sm:max-w-[min(88rem,calc(100vw-4rem))]"
+      >
         {detail && (
           <OrderDetail
             key={detail.id}
@@ -257,11 +298,17 @@ export function OrdersView() {
         {open && dialogs}
       </DetailDialog>
       {!open && dialogs}
+      <OrderSlipDialog
+        order={data.orders.find((o) => o.id === slipId) ?? null}
+        fresh
+        onClose={() => setSlipId(null)}
+      />
       <OrderFormDialog
         target={target}
+        onSaved={(order) => setSlipId(order.id)}
         onClose={() => {
           setTarget(null);
-          if (forCustomer) router.replace("/dat-hang");
+          if (forCustomer || wantsNew) router.replace("/dat-hang");
         }}
       />
     </>

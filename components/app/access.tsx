@@ -25,6 +25,12 @@ export function useHasEdit() {
   return (section: Section) => !perms || perms[section] === "edit";
 }
 
+/** Có quyền xem mục khác không (ít nhất mức Xem), vd. giá nhập và lãi chỉ hiện cho ai xem được Nhà cung cấp. */
+export function useCanSee() {
+  const perms = useSessionUser()?.permissions;
+  return (section: Section) => !perms || perms[section] !== "none";
+}
+
 export function ReadOnlyBanner({ label }: { label: string }) {
   return (
     <p

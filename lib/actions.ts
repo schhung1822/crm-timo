@@ -1,3 +1,4 @@
+import { findColor, requireColors } from "./colors";
 import { fold, kg as kgText, sumKg } from "./format";
 import { balanceOf, canTake, lineNet, lineTotal, netKg, returnedKeys, returnedKg } from "./queries";
 import type { Customer, Data, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
@@ -31,6 +32,7 @@ export function importRolls(d: Data, input: ImportInput) {
     need(l.color.trim(), "Có dòng đã nhập số ký nhưng chưa có tên màu.");
     need(l.kgs.length, `Màu ${l.color.trim()} chưa có số ký.`);
   }
+  requireColors(d, lines.map((l) => l.color));
 
   let product;
   if ("id" in input.product) {
@@ -59,10 +61,12 @@ export function importRolls(d: Data, input: ImportInput) {
 
   const all: number[] = [];
   for (const l of lines) {
-    const name = l.color.trim();
+    // Tên và màu hiển thị luôn lấy từ danh sách màu dùng chung.
+    const listed = findColor(d, l.color)!;
+    const name = listed.name;
     let color = product.colors.find((c) => fold(c.name) === fold(name));
     if (!color) {
-      color = { name, hex: l.hex };
+      color = { name, hex: listed.hex };
       product.colors.push(color);
     }
     for (const kg of l.kgs) {

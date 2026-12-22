@@ -215,9 +215,10 @@ export function lastPrice(d: Data, productId: number, customerId: number | null)
   return any;
 }
 
-/** Mã màu đã dùng cho tên màu này ở bất kỳ mã hàng nào. */
+/** Màu hiển thị theo tên màu: lấy ở danh sách màu dùng chung, màu cũ chưa vào danh sách thì lấy ở mã hàng. */
 export function knownColors(d: Data) {
   const map = new Map<string, string>();
   for (const p of d.products) for (const c of p.colors) map.set(c.name, c.hex);
+  for (const c of d.palette) map.set(c.name, c.hex);
   return map;
 }

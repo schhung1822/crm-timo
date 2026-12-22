@@ -2,7 +2,7 @@
 import type { PoolClient } from "pg";
 import { COLLECTIONS, type Change, type Commit } from "../sync";
 import { canRead } from "../docs";
-import type { Data, Doc, Order, Role } from "../types";
+import type { Data, Doc, Order, Role, Settings } from "../types";
 import { HttpError, pool, q, transaction } from "./db";
 
 /**
@@ -80,6 +80,12 @@ const TABLES: Table[] = [
     key: "labels",
     table: "labels",
     cols: [col("id", INT), col("name", TXT), col("hex", TXT)],
+    children: [],
+  },
+  {
+    key: "palette",
+    table: "palette_colors",
+    cols: [col("id", INT), col("code", INT), col("name", TXT), col("hex", TXT)],
     children: [],
   },
   {
@@ -212,6 +218,9 @@ const TABLES: Table[] = [
       col("note", TXT),
       col("photos", TXTS),
       col("staff_id", INT),
+      col("fx_rate", DBL),
+      col("fx_final", BOOL),
+      col("other_cost", DBL),
     ],
     children: [
       list("order_lines", "order_id", "lines", [
@@ -221,6 +230,7 @@ const TABLES: Table[] = [
         col("unit", TXT),
         col("price", DBL),
         col("cost", DBL),
+        col("cost_cny", DBL),
         col("per", TXT),
         col("actual", DBL),
       ]),
@@ -350,13 +360,37 @@ async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
 
 const SEQ = ["id", "slip", "receipt", "ret", "import", "order", "payment"] as const;
 
+/** Cột của bảng settings và tên trường tương ứng trong sổ. */
+const SETTING_COLS: [column: string, key: keyof Settings][] = [
+  ["shop_name", "shopName"],
+  ["phone", "phone"],
+  ["address", "address"],
+  ["low_rolls", "lowRolls"],
+  ["core", "core"],
+  ["fx_rate", "fxRate"],
+  ["slip_note", "slipNote"],
+  ["tagline", "tagline"],
+  ["address2", "address2"],
+  ["phone2", "phone2"],
+  ["logo", "logo"],
+  ["bank_bin", "bankBin"],
+  ["bank_account", "bankAccount"],
+  ["bank_holder", "bankHolder"],
+];
+const SETTINGS_SELECT = `SELECT ${SETTING_COLS.map(([c, k]) => (c === k ? c : `${c} AS "${k}"`)).join(", ")} FROM settings`;
+const SETTINGS_UPSERT = `INSERT INTO settings (${SETTING_COLS.map(([c]) => c).join(", ")})
+  VALUES (${SETTING_COLS.map((_, i) => `$${i + 1}`).join(", ")})
+  ON CONFLICT (id) DO UPDATE SET ${SETTING_COLS.map(([c]) => `${c} = EXCLUDED.${c}`).join(", ")}`;
+/** Các trường chữ của thông tin cơ sở; còn lại là số. */
+const SETTING_TEXT = SETTING_COLS.map(([, k]) => k).filter((k) => k !== "lowRolls" && k !== "core" && k !== "fxRate");
+
 /** Cờ dữ liệu mẫu và thông tin cơ sở đang lưu, để biết một lần lưu có đổi chúng không. */
 export async function currentMeta(): Promise<{ sample: boolean; settings: Record<string, unknown> } | null> {
   const state = (await pool().query("SELECT sample FROM app_state")).rows[0];
   if (!state) return null;
   const settings = (
     await pool().query(
-      `SELECT shop_name AS "shopName", phone, address, low_rolls AS "lowRolls", core, slip_note AS "slipNote" FROM settings`,
+      SETTINGS_SELECT,
     )
   ).rows[0];
   return { sample: state.sample, settings: settings ?? {} };
@@ -396,7 +430,7 @@ export async function loadBook(
       if (!state) return { rev: 0, data: null };
       const settings = (
         await db.query(
-          `SELECT shop_name AS "shopName", phone, address, low_rolls AS "lowRolls", core, slip_note AS "slipNote" FROM settings`,
+          SETTINGS_SELECT,
         )
       ).rows[0];
       const data: Row = {
@@ -438,9 +472,10 @@ export function parseCommit(x: unknown): Commit {
     throw bad("thiếu thông tin chung");
   const s = meta.settings;
   if (
-    ![s.shopName, s.phone, s.address, s.slipNote].every((v) => typeof v === "string") ||
+    !SETTING_TEXT.every((k) => typeof s[k] === "string") ||
     !isInt(s.lowRolls) ||
-    typeof s.core !== "number"
+    typeof s.core !== "number" ||
+    typeof s.fxRate !== "number"
   )
     throw bad("thông tin cơ sở sai");
   if (!isObject(tables)) throw bad("bảng thay đổi sai");
@@ -487,12 +522,7 @@ export async function commitBook({ base, meta, tables }: Commit): Promise<number
     }
 
     const s = meta.settings;
-    await db.query(
-      `INSERT INTO settings (shop_name, phone, address, low_rolls, core, slip_note) VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (id) DO UPDATE SET shop_name = EXCLUDED.shop_name, phone = EXCLUDED.phone, address = EXCLUDED.address,
-         low_rolls = EXCLUDED.low_rolls, core = EXCLUDED.core, slip_note = EXCLUDED.slip_note`,
-      [s.shopName, s.phone, s.address, s.lowRolls, s.core, s.slipNote],
-    );
+    await db.query(SETTINGS_UPSERT, SETTING_COLS.map(([, k]) => s[k]));
 
     for (const t of TABLES) {
       const change = (tables as Record<string, Change | undefined>)[t.key];

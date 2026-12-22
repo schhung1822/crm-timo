@@ -12,9 +12,11 @@ import {
   EllipsisIcon,
   FactoryIcon,
   FolderIcon,
-  HouseIcon,
   LayersIcon,
+  LayoutDashboardIcon,
+  PaletteIcon,
   PackagePlusIcon,
+  RadarIcon,
   SettingsIcon,
   ShieldCheckIcon,
   TruckIcon,
@@ -26,7 +28,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton";
 import { firstAllowedHref, sectionInfo, sectionOfPath, type Permissions } from "@/lib/permissions";
 import { reloadData, useMaybeData, useSessionUser, useStoreStatus } from "@/lib/store";
-import logo from "@/public/img/logo/timo-nen-vang.png";
+import logo from "@/public/img/logo/timo-logo-white.png";
 import { NoAccess, ReadOnlyBanner, ReadOnlyContext } from "./access";
 import { AccountButton, AccountDialog } from "./account";
 import { Toaster } from "./toaster";
@@ -35,7 +37,7 @@ type NavItem = { href: string; label: string; icon: LucideIcon };
 
 const IMPORT: NavItem = { href: "/nhap-kho", label: "Nhập kho", icon: PackagePlusIcon };
 const DAILY: NavItem[] = [
-  { href: "/", label: "Hôm nay", icon: HouseIcon },
+  { href: "/", label: "Tổng quan", icon: LayoutDashboardIcon },
   { href: "/dat-hang", label: "Đặt hàng", icon: ClipboardListIcon },
   { href: "/ton-kho", label: "Tồn kho", icon: LayersIcon },
   { href: "/xuat-kho", label: "Xuất kho", icon: TruckIcon },
@@ -45,8 +47,10 @@ const DAILY: NavItem[] = [
 // Thanh dưới đáy điện thoại chỉ đủ chỗ cho năm mục; Nhập kho nằm trong "Thêm".
 const PHONE = DAILY.filter((i) => i !== IMPORT);
 const OFFICE: NavItem[] = [
+  { href: "/lead", label: "Lead", icon: RadarIcon },
   { href: "/khach-hang", label: "Khách hàng", icon: UsersIcon },
   { href: "/nha-cung-cap", label: "Nhà cung cấp", icon: FactoryIcon },
+  { href: "/mau-sac", label: "Màu sắc", icon: PaletteIcon },
   { href: "/tai-lieu", label: "Tài liệu", icon: FolderIcon },
   { href: "/bao-cao", label: "Báo cáo", icon: ChartColumnIcon },
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },

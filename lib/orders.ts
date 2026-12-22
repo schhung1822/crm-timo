@@ -7,7 +7,8 @@ import {
   saveCustomer,
   type SlipInput,
 } from "./actions";
-import { digits, fold, kg as kgText, money, sumKg, today } from "./format";
+import { findColor, requireColors } from "./colors";
+import { digits, fold, kg as kgText, money, num, sumKg, today } from "./format";
 import { canTake, lastPrice } from "./queries";
 import type {
   Data,
@@ -44,6 +45,9 @@ export const proofPhotos = (o: Order, stage: Stage) =>
 /** Mọi ảnh đơn đang giữ trong kho ảnh: ảnh phiếu và ảnh xác minh. */
 export const orderPhotoIds = (o: Order) => [...o.photos, ...o.log.flatMap((x) => x.photos ?? [])];
 
+/** Phiếu đặt hàng ít dòng vẫn kẻ đủ chừng này hàng cho giống phiếu giấy. */
+export const SLIP_ROWS = 8;
+
 export const UNIT_LABEL: Record<Unit, string> = { roll: "cây", kg: "kg", m: "m" };
 export const PAYER_LABEL: Record<Payer, string> = {
   shop: "Xưởng ứng trước",
@@ -62,7 +66,7 @@ export function parseQty(text: string) {
 }
 
 /** Số ký/mét dùng để tính tiền; null khi đặt theo cây mà chưa có số thực về. */
-const billed = (l: OrderLine) => (l.unit === l.per ? l.qty : l.actual || null);
+export const billed = (l: OrderLine) => (l.unit === l.per ? l.qty : l.actual || null);
 
 export function orderLineTotal(l: OrderLine) {
   const amount = billed(l);
@@ -90,14 +94,6 @@ export function orderCost(o: Pick<Order, "lines">) {
     sum += Math.round(amount * l.cost);
   }
   return sum;
-}
-
-/** Lãi tạm tính của đơn; null khi chưa đủ giá bán, giá nhập hoặc số lượng. */
-export function orderProfit(o: Pick<Order, "lines">) {
-  const total = orderTotal(o);
-  const cost = orderCost(o);
-  if (total === null || cost === null || !o.lines.every((l) => l.cost > 0)) return null;
-  return total - cost;
 }
 
 export const orderLineText = (l: OrderLine) =>
@@ -216,7 +212,7 @@ export type PartyInput = { id: number } | { name: string; phone: string; address
 
 export type OrderInput = Omit<
   Order,
-  "id" | "no" | "log" | "customer" | "customerId" | "supplierId"
+  "id" | "no" | "log" | "customer" | "customerId" | "supplierId" | "fxRate" | "fxFinal" | "otherCost"
 > & {
   customer: PartyInput;
   /** null nếu lấy hàng sẵn trong kho, không đặt nhà cung cấp */
@@ -269,11 +265,15 @@ function customerByName(d: Data, name: string) {
   return customer;
 }
 
-function build(d: Data, input: OrderInput) {
+/** `keep`: màu đã có sẵn trong đơn đang sửa, được giữ nguyên dù chưa vào danh sách màu. */
+function build(d: Data, input: OrderInput, keep: string[] = []) {
   need(input.date, "Chưa chọn ngày đặt.");
   const lines = input.lines
     .map((l) => ({ ...l, product: l.product.trim(), color: l.color.trim() }))
-    .filter((l) => l.product || l.color || l.qty || l.price || l.cost);
+    .filter((l) => l.product || l.color || l.qty || l.price || l.cost || l.costCny)
+    // Màu trong danh sách thì ghi đúng tên chuẩn của danh sách.
+    .map((l) => ({ ...l, color: findColor(d, l.color)?.name ?? l.color }));
+  requireColors(d, lines.map((l) => l.color), keep);
   for (const l of lines) {
     need(l.product, "Có dòng chưa nhập sản phẩm.");
     need(
@@ -330,6 +330,9 @@ function setStage(d: Data, order: Order, stage: Stage) {
 export function createOrder(d: Data, input: OrderInput) {
   const order: Order = {
     ...build(d, input),
+    fxRate: 0,
+    fxFinal: false,
+    otherCost: 0,
     id: nextId(d),
     no: docNo("DH", ++d.seq.order),
     log: [{ at: now(), stage: input.stage }],
@@ -347,7 +350,7 @@ function find(d: Data, id: number) {
 
 export function updateOrder(d: Data, id: number, input: OrderInput) {
   const order = find(d, id);
-  const { stage, ...next } = build(d, input);
+  const { stage, ...next } = build(d, input, order.lines.map((l) => l.color));
   Object.assign(order, next);
   setStage(d, order, stage);
   syncDeposit(d, order, input.depositMethod, today());
@@ -360,6 +363,82 @@ export function moveOrder(d: Data, id: number, stage: Stage) {
   return order;
 }
 
+/** Tỷ giá đồng/¥ gần nhất đã chốt cho một đơn, để điền sẵn cho đơn sau; chưa có thì lấy mặc định ở Cài đặt. */
+export function lastFxRate(d: Data, except?: number) {
+  const done = d.orders.findLast((o) => o.id !== except && o.fxRate > 0);
+  return done?.fxRate ?? d.settings.fxRate;
+}
+
+/** Tỷ giá dùng để tính giá vốn của đơn: đã chốt thì lấy của đơn, chưa thì lấy mặc định. */
+export const orderFx = (d: Data, o: Pick<Order, "fxRate">) => o.fxRate > 0 ? o.fxRate : d.settings.fxRate;
+
+/**
+ * Nhà cung cấp, giá nhập (tệ) và tỷ giá của đơn, điền sau khi lên đơn (nhân viên bán hàng không phải nhập).
+ * `costsCny` theo thứ tự các dòng của đơn; dòng để 0 mà trước đó chỉ có giá bằng đồng thì giữ giá cũ.
+ * Giá đồng của mỗi dòng có giá tệ = giá tệ × tỷ giá, làm tròn đến đồng.
+ */
+export function setOrderSupply(
+  d: Data,
+  id: number,
+  input: {
+    supplierId: number | null;
+    payer: Payer;
+    costsCny: number[];
+    fxRate: number;
+    fxFinal: boolean;
+    otherCost: number;
+  },
+) {
+  const order = find(d, id);
+  need(
+    input.supplierId === null || d.suppliers.some((s) => s.id === input.supplierId),
+    "Không tìm thấy nhà cung cấp này, có thể vừa bị xoá. Hãy chọn lại.",
+  );
+  need(
+    !d.payments.some((p) => p.orderId === id && p.supplierId !== input.supplierId),
+    "Đơn đã có lần trả tiền cho nhà cung cấp khác nên không đổi được.",
+  );
+  need(input.costsCny.length === order.lines.length, "Số dòng giá nhập không khớp với đơn.");
+  need(
+    input.costsCny.every((c) => Number.isFinite(c) && c >= 0),
+    "Giá nhập tệ chưa đúng.",
+  );
+  need(Number.isFinite(input.fxRate) && input.fxRate >= 0, "Tỷ giá chưa đúng.");
+  need(
+    input.fxRate > 0 || !input.costsCny.some((c) => c > 0),
+    "Có giá nhập bằng tệ thì cần nhập tỷ giá đồng/¥.",
+  );
+  need(Number.isFinite(input.otherCost) && input.otherCost >= 0, "Chi phí khác chưa đúng.");
+  need(!input.fxFinal || input.fxRate > 0, "Chưa nhập tỷ giá thì chưa chốt được.");
+
+  const before = { fx: order.fxRate, final: order.fxFinal };
+  order.supplierId = input.supplierId;
+  order.payer = input.payer;
+  order.fxRate = input.fxRate;
+  order.fxFinal = input.fxFinal;
+  order.otherCost = Math.round(input.otherCost);
+  order.lines.forEach((l, i) => {
+    const cny = input.costsCny[i];
+    if (cny > 0) {
+      l.costCny = cny;
+      l.cost = Math.round(cny * input.fxRate);
+    } else if (l.costCny > 0) {
+      l.costCny = 0;
+      l.cost = 0;
+    }
+  });
+  const fxNote =
+    input.fxRate > 0
+      ? `Tỷ giá ${num(input.fxRate)} đ/¥${input.fxFinal ? ", đã chốt theo số thực trả" : ", tạm tính"}`
+      : "";
+  const changedFx = before.fx !== input.fxRate || before.final !== input.fxFinal;
+  order.log.push({
+    at: now(),
+    text: ["Cập nhật nhà cung cấp và giá nhập", changedFx && fxNote].filter(Boolean).join(". "),
+  });
+  return order;
+}
+
 export function commentOrder(d: Data, id: number, text: string) {
   need(text.trim(), "Chưa nhập ghi chú.");
   find(d, id).log.push({ at: now(), text: text.trim() });
@@ -369,13 +448,22 @@ export function addProof(d: Data, id: number, stage: Stage, photos: string[]) {
   find(d, id).log.push({ at: now(), proof: stage, photos });
 }
 
-/** Xoá ảnh xác minh, vẫn để lại dấu trong nhật ký. */
-export function removeProof(d: Data, id: number, photo: string) {
+/** Đính ảnh vào nhật ký đơn: phiếu giấy, tin nhắn của khách, ảnh hàng… */
+export function attachLogPhotos(d: Data, id: number, photos: string[]) {
+  need(photos.length, "Chưa chọn ảnh nào.");
+  find(d, id).log.push({ at: now(), text: "Đính kèm ảnh", photos });
+}
+
+/** Xoá một ảnh trong nhật ký (ảnh xác minh hay ảnh đính kèm), vẫn để lại dấu. */
+export function removeLogPhoto(d: Data, id: number, photo: string) {
   const order = find(d, id);
   const entry = order.log.find((x) => x.photos?.includes(photo));
-  need(entry?.proof, "Không tìm thấy ảnh này.");
+  need(entry, "Không tìm thấy ảnh này.");
   entry.photos = entry.photos!.filter((x) => x !== photo);
-  order.log.push({ at: now(), text: `Xoá 1 ảnh xác minh “${stageLabel(entry.proof)}”` });
+  order.log.push({
+    at: now(),
+    text: entry.proof ? `Xoá 1 ảnh xác minh “${stageLabel(entry.proof)}”` : "Xoá 1 ảnh đính kèm",
+  });
 }
 
 export function deleteOrder(d: Data, id: number) {
@@ -393,6 +481,36 @@ export function deleteOrder(d: Data, id: number) {
   for (const r of d.rolls) if (r.orderId === id) r.orderId = null;
   return order;
 }
+
+/**
+ * Số ký từng cây đã nhập kho cho mỗi dòng của đơn ở các lần trước, kể cả cây đã xuất.
+ * Hai dòng trùng mã và màu thì tính hết cho dòng đầu.
+ */
+export function receivedByLine(d: Data, order: Order) {
+  const mine = d.rolls.filter((r) => r.orderId === order.id);
+  const keys = order.lines.map((l) => `${findProduct(d, l.product)?.id}|${fold(l.color.trim())}`);
+  return order.lines.map((l, i) => {
+    const product = findProduct(d, l.product);
+    if (!product || keys.indexOf(keys[i]) !== i) return [];
+    const wanted = fold(l.color.trim());
+    return mine
+      .filter((r) => r.productId === product.id && (!wanted || fold(r.color) === wanted))
+      .map((r) => r.kg);
+  });
+}
+
+/**
+ * Hàng thực về lệch bao nhiêu so với số đặt của một dòng: âm là thiếu, dương là dư.
+ * Đặt theo cây thì so số cây, theo ký thì so số ký. null khi dòng không ghi số lượng,
+ * hoặc đặt theo mét, vì kho chỉ cân ký.
+ */
+export function arrivalGap(line: Pick<OrderLine, "qty" | "unit">, rolls: number, kg: number) {
+  if (!line.qty || line.unit === "m") return null;
+  return line.unit === "roll" ? rolls - line.qty : sumKg([kg, -line.qty]);
+}
+
+export const gapText = (gap: number, unit: Unit) =>
+  gap ? `${gap < 0 ? "thiếu" : "dư"} ${qtyNum(Math.abs(gap))} ${UNIT_LABEL[unit]}` : "đủ";
 
 export type ReceiveInput = {
   date: string;
@@ -417,6 +535,13 @@ export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
   const lines = input.lines.filter((l) => l.kgs.length);
   need(lines.length, "Chưa nhập số ký của cây nào.");
   const again = d.rolls.some((r) => r.orderId === id);
+  // Đối chiếu với số đặt, tính cả các lần về trước, để nhật ký ghi lại dòng nào thiếu hay dư.
+  const before = receivedByLine(d, order);
+  const gaps = order.lines.flatMap((l, i) => {
+    const got = [...before[i], ...lines.filter((x) => x.line === i).flatMap((x) => x.kgs)];
+    const gap = arrivalGap(l, got.length, sumKg(got));
+    return gap ? [`${[l.product, l.color].filter(Boolean).join(" ")} ${gapText(gap, l.unit)}`] : [];
+  });
 
   // Mỗi mã hàng một phiếu nhập, như khi nhập kho bằng tay.
   const groups = new Map<string, typeof lines>();
@@ -458,7 +583,12 @@ export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
         ordered.actual = sumKg([again ? ordered.actual : 0, ...l.kgs]);
     }
   }
-  order.log.push({ at: now(), text: `Nhập kho ${all.length} cây, ${kgText(sumKg(all))}` });
+  order.log.push({
+    at: now(),
+    text:
+      `Nhập kho ${all.length} cây, ${kgText(sumKg(all))}` +
+      (gaps.length ? `. Lệch so với đơn: ${gaps.join("; ")}` : ""),
+  });
   if (input.move) setStage(d, order, "arrived");
   return { order, rolls: all.length, kg: sumKg(all) };
 }
@@ -501,7 +631,13 @@ export function upgradeOrder(d: Data, o: Order) {
   o.supplierId ??= null;
   o.staffId ??= null;
   o.payer ??= "shop";
-  for (const l of o.lines) l.cost ??= 0;
+  for (const l of o.lines) {
+    l.cost ??= 0;
+    l.costCny ??= 0;
+  }
+  o.fxRate ??= 0;
+  o.fxFinal ??= false;
+  o.otherCost ??= 0;
   if (o.customerId != null) return;
   const name = fold(o.customer.trim());
   // Đơn cũ hay ghi tên gọi tắt, nên nhận cả khi chỉ có một khách mang tên chứa chữ đó.

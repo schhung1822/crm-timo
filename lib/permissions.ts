@@ -26,8 +26,10 @@ export type Section =
   | "export"
   | "import"
   | "debt"
+  | "leads"
   | "customers"
   | "suppliers"
+  | "colors"
   | "docs"
   | "reports"
   | "settings";
@@ -45,9 +47,9 @@ type SectionInfo = {
 export const SECTIONS: SectionInfo[] = [
   {
     key: "today",
-    label: "Hôm nay",
+    label: "Tổng quan",
     href: "/",
-    hint: "Việc cần làm trong ngày.",
+    hint: "Số liệu chính và việc cần làm trong ngày.",
     editable: false,
   },
   {
@@ -86,6 +88,13 @@ export const SECTIONS: SectionInfo[] = [
     editable: true,
   },
   {
+    key: "leads",
+    label: "Lead",
+    href: "/lead",
+    hint: "Lead quét từ hội nhóm Facebook: nhận lead, ghi trạng thái và ghi chú. Hội nhóm theo dõi và lịch quét luôn chỉ chủ xưởng.",
+    editable: true,
+  },
+  {
     key: "customers",
     label: "Khách hàng",
     href: "/khach-hang",
@@ -97,6 +106,13 @@ export const SECTIONS: SectionInfo[] = [
     label: "Nhà cung cấp",
     href: "/nha-cung-cap",
     hint: "Thêm, sửa nhà cung cấp, trả tiền nhà cung cấp.",
+    editable: true,
+  },
+  {
+    key: "colors",
+    label: "Màu sắc",
+    href: "/mau-sac",
+    hint: "Thêm, sửa tên và màu hiển thị, xoá màu trong danh sách màu dùng chung.",
     editable: true,
   },
   {
@@ -144,8 +160,10 @@ export const DEFAULTS: Record<ManagedRole, Permissions> = {
     export: "view",
     import: "view",
     debt: "edit",
+    leads: "none",
     customers: "edit",
     suppliers: "edit",
+    colors: "view",
     docs: "view",
     reports: "view",
     settings: "view",
@@ -157,8 +175,10 @@ export const DEFAULTS: Record<ManagedRole, Permissions> = {
     export: "edit",
     import: "edit",
     debt: "none",
+    leads: "none",
     customers: "view",
     suppliers: "view",
+    colors: "edit",
     docs: "view",
     reports: "none",
     settings: "view",
@@ -170,8 +190,10 @@ export const DEFAULTS: Record<ManagedRole, Permissions> = {
     export: "edit",
     import: "none",
     debt: "view",
+    leads: "edit",
     customers: "edit",
     suppliers: "none",
+    colors: "view",
     docs: "view",
     reports: "view",
     settings: "view",
@@ -234,13 +256,17 @@ export const WRITES: Partial<Record<Section, Collection[]>> = {
   import: ["imports", "rolls", "products"],
   debt: ["receipts", "returns", "rolls"],
   customers: ["customers", "orders"],
-  suppliers: ["suppliers", "payments"],
+  // Chốt giá nhập, tỷ giá và nhà cung cấp là ghi vào đơn hàng.
+  suppliers: ["suppliers", "payments", "orders"],
+  // Đổi tên màu thì đổi theo ở mọi nơi đang dùng tên đó.
+  colors: ["palette", "products", "rolls", "slips", "returns", "orders"],
 };
 
 /** Mục "chủ" của mỗi bảng, để câu báo lỗi nói rõ cần quyền gì. */
 const HOME: Record<Collection, Section> = {
   orders: "orders",
   labels: "orders",
+  palette: "colors",
   customers: "customers",
   suppliers: "suppliers",
   receipts: "debt",
@@ -266,7 +292,7 @@ export const ROLL_WRITES: Record<RollChange, Section[]> = {
   weigh: ["stock"], // cân lại, sửa mẻ nhuộm
   ship: ["export", "debt"], // xuất cho khách; khách trả cây về kho
   hold: ["orders", "export"], // giữ cây cho đơn, nhả khi đơn xong
-  other: ["stock"],
+  other: ["stock", "colors"], // đổi tên màu thì cây mang màu đó đổi theo
 };
 
 const ROLL_LABEL: Record<RollChange, string> = {

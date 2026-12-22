@@ -44,7 +44,23 @@ export function date(iso: string) {
   return `${d}/${m}/${y}`;
 }
 
+/** "Ngày 9 tháng 12 năm 2026", như dòng ngày trên phiếu giấy. */
+export function longDate(iso: string) {
+  const [y, m, d] = iso.split("-");
+  return `Ngày ${Number(d)} tháng ${Number(m)} năm ${y}`;
+}
+
 export const month = (ym: string) => `Tháng ${Number(ym.slice(5, 7))}/${ym.slice(0, 4)}`;
+
+/** Cộng `by` tháng vào chuỗi "YYYY-MM". */
+export function addMonths(ym: string, by: number) {
+  const d = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + by, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+/** Số ngày của tháng "YYYY-MM". */
+export const daysInMonth = (ym: string) =>
+  new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
 
 /** Bỏ dấu tiếng Việt để tìm "do man" cũng ra "Đỏ mận". */
 export const fold = (s: string) =>

@@ -10,6 +10,7 @@ export const COLLECTIONS = [
   "customers",
   "suppliers",
   "labels",
+  "palette",
   "products",
   "rolls",
   "slips",

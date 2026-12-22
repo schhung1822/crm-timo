@@ -10,7 +10,7 @@ import { date, money } from "@/lib/format";
 import { orderLineText, orderTotal, STAGES } from "@/lib/orders";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
-import { Photo } from "./photos";
+import { SlipThumb } from "./order-slip";
 
 const PAGE = 20;
 const columns =
@@ -69,7 +69,7 @@ export function OrderTable({
               "hidden bg-secondary py-2.5 text-sm font-medium text-secondary-foreground lg:grid",
             )}
           >
-            <span>Ảnh</span>
+            <span>Phiếu</span>
             <span>Khách hàng</span>
             <span>Ngày đặt</span>
             <span>Hàng đặt</span>
@@ -87,12 +87,8 @@ export function OrderTable({
                   "relative grid-cols-[4rem_minmax(0,1fr)_auto] gap-y-3 py-3 text-sm hover:bg-muted/60",
                 )}
               >
-                {o.photos[0] ? (
-                  <Photo
-                    id={o.photos[0]}
-                    alt=""
-                    className="h-12 w-16 overflow-hidden rounded-md border object-cover p-0 text-[0]"
-                  />
+                {o.lines.length > 0 ? (
+                  <SlipThumb order={o} className="max-h-12 w-16 rounded-md border" />
                 ) : (
                   <span className="h-12 w-16 rounded-md bg-muted" />
                 )}

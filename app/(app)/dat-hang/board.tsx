@@ -3,10 +3,10 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
-import { ArrowRightIcon, ImagesIcon, PlusIcon } from "lucide-react";
-import { useReadOnly } from "@/components/app/access";
+import { ArrowRightIcon, PlusIcon } from "lucide-react";
+import { useCanSee, useReadOnly } from "@/components/app/access";
 import { Button } from "@/components/ui/button";
-import { date, money, num } from "@/lib/format";
+import { date, money } from "@/lib/format";
 import {
   heldRolls,
   isWaiting,
@@ -16,11 +16,12 @@ import {
   orderReady,
   STAGES,
 } from "@/lib/orders";
+import { COST_PENDING_LABEL, costPending } from "@/lib/profit";
 import { useOrderStaff } from "@/lib/staff";
 import { useData } from "@/lib/store";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
-import { Photo } from "./photos";
+import { SlipThumb } from "./order-slip";
 import { useCardDrag } from "./use-card-drag";
 
 const STEP = 20;
@@ -46,6 +47,12 @@ export function Board({
     const held = heldRolls(data, o.id).length;
     if (held) return `Trong kho ${held} cây`;
     return isWaiting(o) && orderReady(data, o) ? "Kho có sẵn" : undefined;
+  };
+  // Nhắc kế toán chốt giá nhập: chỉ người xem được Nhà cung cấp thấy.
+  const canSeeCost = useCanSee()("suppliers");
+  const costNote = (o: Order) => {
+    const pending = canSeeCost ? costPending(data, o) : null;
+    return pending ? COST_PENDING_LABEL[pending] : undefined;
   };
   const [limits, setLimits] = useState<Partial<Record<Stage, number>>>({});
   const dragged = drag && orders.find((o) => o.id === drag.id);
@@ -94,6 +101,7 @@ export function Board({
                     <Card
                       order={o}
                       stock={stockNote(o)}
+                      cost={costNote(o)}
                       staff={staffOf(o)}
                       onOpen={() => onOpen(o.id)}
                       onMove={readOnly ? undefined : (to) => onMove(o.id, to)}
@@ -133,7 +141,12 @@ export function Board({
             className="pointer-events-none fixed top-0 left-0 z-50 rounded-xl shadow-xl"
             style={{ width: drag.width, transform: `translate(${drag.x}px, ${drag.y}px)` }}
           >
-            <Card order={dragged} stock={stockNote(dragged)} staff={staffOf(dragged)} />
+            <Card
+              order={dragged}
+              stock={stockNote(dragged)}
+              cost={costNote(dragged)}
+              staff={staffOf(dragged)}
+            />
           </div>,
           document.body,
         )}
@@ -144,6 +157,7 @@ export function Board({
 function Card({
   order: o,
   stock,
+  cost,
   className,
   onOpen,
   onMove,
@@ -152,6 +166,8 @@ function Card({
 }: {
   order: Order;
   stock?: string;
+  /** Nhắc việc kế toán: chờ chốt giá nhập hoặc tỷ giá */
+  cost?: string;
   /** Tên người phụ trách; không truyền thì không hiện */
   staff?: string | null;
   className?: string;
@@ -179,13 +195,8 @@ function Card({
         onClick={onOpen}
         className="block w-full text-left outline-none focus-visible:bg-muted md:cursor-[inherit]"
       >
-        {o.photos[0] && (
-          <Photo
-            id={o.photos[0]}
-            alt={`Ảnh phiếu của ${o.customer}`}
-            className="aspect-[3/2] w-full border-b object-cover"
-          />
-        )}
+        {/* Phiếu điện tử là ảnh đại diện của đơn. */}
+        {o.lines.length > 0 && <SlipThumb order={o} className="max-h-60 w-full border-b" />}
         <span className="flex flex-col gap-2 px-3 pt-2.5 pb-2">
           <LabelChips ids={o.labels} />
           <span className="flex items-baseline justify-between gap-2">
@@ -211,15 +222,14 @@ function Card({
               {stock}
             </span>
           )}
+          {cost && (
+            <span className="self-start rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">
+              {cost}
+            </span>
+          )}
           {staff && <span className="truncate text-muted-foreground">Phụ trách: {staff}</span>}
-          <span className="flex items-center justify-between gap-2 text-muted-foreground">
+          <span className="text-muted-foreground">
             {o.deposit > 0 ? `Cọc ${money(o.deposit)}` : "Không cọc"}
-            {o.photos.length > 1 && (
-              <span className="flex items-center gap-1">
-                <ImagesIcon className="size-4" aria-hidden />
-                {num(o.photos.length)} ảnh
-              </span>
-            )}
           </span>
         </span>
       </button>

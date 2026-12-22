@@ -10,7 +10,16 @@ export type KgDraft = { kgs: number[]; pending: string };
  * Nhập số cân nhiều cây trong một ô. Chữ đang gõ dở nằm ở `pending`
  * để form cha chặn lưu khi còn số chưa đọc được.
  */
-export function KgEntry({ value, onChange }: { value: KgDraft; onChange: (v: KgDraft) => void }) {
+export function KgEntry({
+  value,
+  onChange,
+  total = true,
+}: {
+  value: KgDraft;
+  onChange: (v: KgDraft) => void;
+  /** Hiện tổng số cây và số ký sau dãy số; tắt khi form cha đã có chỗ hiện tổng */
+  total?: boolean;
+}) {
   const { kgs, pending } = value;
   const parsed = parseKg(pending);
 
@@ -66,9 +75,11 @@ export function KgEntry({ value, onChange }: { value: KgDraft; onChange: (v: KgD
               <XIcon className="size-3.5 opacity-60" />
             </button>
           ))}
-          <span className="ml-1 text-sm text-muted-foreground">
-            {kgs.length} cây, {kgNum(sumKg(kgs))} kg
-          </span>
+          {total && (
+            <span className="ml-1 text-sm text-muted-foreground">
+              {kgs.length} cây, {kgNum(sumKg(kgs))} kg
+            </span>
+          )}
         </div>
       )}
     </div>
