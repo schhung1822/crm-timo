@@ -9,7 +9,6 @@ import {
   Empty,
   Figures,
   goldButton,
-  PageTitle,
   Picker,
   SearchInput,
   Swatch,
@@ -40,7 +39,8 @@ import type { PaletteColor } from "@/lib/types";
 
 let opened = 0;
 
-export function ColorsView() {
+/** Tab Bảng màu của Bảng thông tin vải: danh sách màu dùng chung của cả xưởng. */
+export function PaletteTab() {
   const data = useData();
   const canEdit = useCanEdit()("colors");
   const [query, setQuery] = useState("");
@@ -77,20 +77,10 @@ export function ColorsView() {
 
   return (
     <>
-      <PageTitle title="Danh sách màu">
-        {canEdit && (
-          <Button
-            className={cn(goldButton, "h-10")}
-            onClick={() => setEditing({ key: ++opened, id: null })}
-          >
-            <PlusIcon />
-            Thêm màu
-          </Button>
-        )}
-      </PageTitle>
       <p className="mb-4 max-w-3xl text-muted-foreground">
-        Danh sách màu dùng chung của cả xưởng. Khi lên đơn hay nhập kho, mọi người chỉ chọn màu ở
-        đây, không tự gõ tên, để cùng một màu luôn mang một tên và dùng được cho bộ lọc, báo cáo.
+        Danh sách màu dùng chung của cả xưởng. Bảng màu của từng vải, đơn hàng và phiếu nhập đều
+        chọn màu ở đây, không tự gõ tên, để cùng một màu luôn mang một tên và dùng được cho bộ lọc,
+        báo cáo.
       </p>
       <Figures
         className="mb-5"
@@ -188,12 +178,23 @@ export function ColorsView() {
         </section>
       )}
 
-      <SearchInput
-        label="Tìm theo tên hoặc mã màu"
-        value={query}
-        onChange={setQuery}
-        className="mb-4 sm:max-w-sm"
-      />
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <SearchInput
+          label="Tìm theo tên hoặc mã màu"
+          value={query}
+          onChange={setQuery}
+          className="min-w-0 flex-1 sm:max-w-sm"
+        />
+        {canEdit && (
+          <Button
+            className={cn(goldButton, "ml-auto h-10")}
+            onClick={() => setEditing({ key: ++opened, id: null })}
+          >
+            <PlusIcon />
+            Thêm màu
+          </Button>
+        )}
+      </div>
       {shown.length === 0 ? (
         <Empty>
           {rows.length
@@ -214,6 +215,7 @@ export function ColorsView() {
                   <span className="block truncate font-medium">{color.name}</span>
                   <span className="block text-sm text-muted-foreground">
                     {[
+                      use.products > 0 && `${use.products} mã vải`,
                       use.stockRolls > 0 && `Kho còn ${use.stockRolls} cây, ${kg(use.stockKg)}`,
                       use.openOrders > 0 && `${use.openOrders} đơn đang đặt`,
                       !used && "Chưa dùng ở đâu",

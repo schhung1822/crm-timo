@@ -27,7 +27,8 @@ export async function readFile(id: string) {
   return res.blob();
 }
 
-const stored = (ids: string[]) => ids.filter((id) => !id.startsWith("data:"));
+// Tài liệu soạn trên web không có tệp (mã rỗng); mã `data:` là tệp mẫu nằm ngay trong sổ.
+const stored = (ids: string[]) => ids.filter((id) => id && !id.startsWith("data:"));
 
 export async function deleteFiles(ids: string[]) {
   const list = stored(ids);

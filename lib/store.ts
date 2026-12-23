@@ -56,7 +56,15 @@ export function upgrade(old: Data): Data {
   if (!old.labels) d.seq.id += empty.labels.length;
   if (!old.labels) d.labels = empty.labels.map((l, i) => ({ ...l, id: d.seq.id - i }));
   // `??=` vì sổ lưu từ bản trước chưa có các trường này.
-  for (const p of d.products) p.photos ??= [];
+  for (const p of d.products) {
+    p.photos ??= [];
+    p.composition ??= "";
+    p.weight ??= "";
+    p.price ??= 0;
+    p.per ??= "kg";
+    p.prices ??= [];
+    p.note ??= "";
+  }
   for (const r of d.rolls) {
     r.orderId ??= null;
     r.cost ??= 0;
@@ -69,7 +77,11 @@ export function upgrade(old: Data): Data {
   for (const o of d.orders) upgradeOrder(d, o);
   if (!old.orders && d.sample) addSampleOrders(d);
   if (!old.docs && d.sample) addSampleDocs(d);
-  for (const x of d.docs) x.shared ??= false;
+  for (const x of d.docs) {
+    x.shared ??= false;
+    x.kind ??= "file";
+    x.body ??= "";
+  }
   return d;
 }
 

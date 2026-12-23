@@ -1,7 +1,7 @@
 import { findColor, requireColors } from "./colors";
 import { fold, kg as kgText, sumKg } from "./format";
 import { balanceOf, canTake, lineNet, lineTotal, netKg, returnedKeys, returnedKg } from "./queries";
-import type { Customer, Data, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
+import type { Customer, Data, Product, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
 
 /**
  * Các nghiệp vụ ghi dữ liệu. Mỗi hàm sửa trực tiếp bản nháp `d` và ném lỗi
@@ -14,6 +14,23 @@ export const docNo = (prefix: string, n: number) => `${prefix}${String(n).padSta
 export function need(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
+
+/** Một mã vải mới, các thông tin còn lại của Bảng thông tin vải để trống. */
+export const newProduct = (
+  d: Data,
+  info: Pick<Product, "code" | "fabric" | "width">,
+): Product => ({
+  id: nextId(d),
+  ...info,
+  composition: "",
+  weight: "",
+  price: 0,
+  per: "kg",
+  prices: [],
+  note: "",
+  colors: [],
+  photos: [],
+});
 
 export type ImportInput = {
   product: { id: number } | { code: string; fabric: string; width: string };
@@ -48,14 +65,7 @@ export function importRolls(d: Data, input: ImportInput) {
       !d.products.some((p) => p.code === code),
       `Mã ${code} đã có. Hãy chuyển sang "Mã có sẵn" để nhập thêm.`,
     );
-    product = {
-      id: nextId(d),
-      code,
-      fabric,
-      width: input.product.width.trim(),
-      colors: [] as Data["products"][number]["colors"],
-      photos: [] as string[],
-    };
+    product = newProduct(d, { code, fabric, width: input.product.width.trim() });
     d.products.push(product);
   }
 

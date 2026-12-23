@@ -144,7 +144,7 @@ export function ReportView() {
     .filter((x) => x.rolls > 0)
     .sort((a, b) => b.value - a.value || b.kg - a.kg);
 
-  // Theo màu trong Danh sách màu: tên hiện kèm mã để đối chiếu với trang Màu sắc.
+  // Theo màu trong Danh sách màu: tên hiện kèm mã để đối chiếu với Bảng thông tin vải.
   const colorName = (name: string) => {
     const c = findColor(data, name);
     return c ? `${colorCode(c)} ${c.name}` : name || "Không ghi màu";

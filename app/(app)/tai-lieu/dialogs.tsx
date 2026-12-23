@@ -15,7 +15,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { addDocs, deleteDoc, fileSize, GRANTABLE, ROLE_LABEL, updateDoc } from "@/lib/docs";
+import { DOC_TEMPLATES, docTemplate } from "@/lib/doc-templates";
+import {
+  addDocs,
+  addTextDoc,
+  deleteDoc,
+  fileSize,
+  GRANTABLE,
+  ROLE_LABEL,
+  updateDoc,
+} from "@/lib/docs";
 import { deleteFiles, MAX_FILE, readFile, saveFiles } from "@/lib/files";
 import { date } from "@/lib/format";
 import { CHAT_APPS, downloadFile, shareFile, type ChatApp } from "@/lib/share";
@@ -27,13 +36,26 @@ import type { Doc } from "@/lib/types";
  * Chỉ những kiểu này được mở ngay trong trình duyệt. Tệp HTML hay SVG mà mở cùng nguồn
  * với ứng dụng thì có thể chạy mã và đọc được sổ, nên chỉ cho tải về.
  */
-const PREVIEW = ["application/pdf", "image/jpeg", "image/png", "image/gif", "image/webp", "text/plain"];
+const PREVIEW = [
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "text/plain",
+];
 
 const shareButton = "h-16 flex-col gap-1 px-1 text-xs";
 
-type Access = Pick<Doc, "shared" | "roles">;
+export type Access = Pick<Doc, "shared" | "roles">;
 
-function AccessPicker({ value, onChange }: { value: Access; onChange: (access: Access) => void }) {
+export function AccessPicker({
+  value,
+  onChange,
+}: {
+  value: Access;
+  onChange: (access: Access) => void;
+}) {
   const { shared, roles } = value;
   return (
     <fieldset>
@@ -57,7 +79,10 @@ function AccessPicker({ value, onChange }: { value: Access; onChange: (access: A
                 <Checkbox
                   checked={roles.includes(role)}
                   onCheckedChange={(on) =>
-                    onChange({ shared, roles: on ? [...roles, role] : roles.filter((r) => r !== role) })
+                    onChange({
+                      shared,
+                      roles: on ? [...roles, role] : roles.filter((r) => r !== role),
+                    })
                   }
                 />
                 {ROLE_LABEL[role]}
@@ -67,6 +92,120 @@ function AccessPicker({ value, onChange }: { value: Access; onChange: (access: A
         </>
       )}
     </fieldset>
+  );
+}
+
+/** Hộp tạo tài liệu soạn trên web: đặt tên, chọn mẫu và quyền xem; nội dung sửa ở trang của tài liệu. */
+export function ComposeDialog({
+  open,
+  template = "blank",
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  /** Mẫu chọn sẵn khi mở */
+  template?: string;
+  onClose: () => void;
+  onCreated: (id: number) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Soạn tài liệu mới</DialogTitle>
+          <DialogDescription>
+            Tài liệu viết và sửa ngay trên web. Chọn một mẫu để có sẵn khung nội dung.
+          </DialogDescription>
+        </DialogHeader>
+        {/* Nội dung popup bị gỡ khi đóng nên lần mở sau bắt đầu trống. */}
+        <ComposeForm initial={template} onClose={onClose} onCreated={onCreated} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ComposeForm({
+  initial,
+  onClose,
+  onCreated,
+}: {
+  initial: string;
+  onClose: () => void;
+  onCreated: (id: number) => void;
+}) {
+  const [template, setTemplate] = useState(() => docTemplate(initial).key);
+  const [name, setName] = useState(() => (template === "blank" ? "" : docTemplate(template).name));
+  const [access, setAccess] = useState<Access>({ shared: false, roles: [] });
+
+  const pick = (key: string) => {
+    // Tên chưa gõ tay (trống hoặc đang là tên của mẫu) thì đổi theo mẫu vừa chọn.
+    const untouched = !name.trim() || DOC_TEMPLATES.some((t) => t.name === name);
+    setTemplate(key);
+    if (untouched) setName(key === "blank" ? "" : docTemplate(key).name);
+  };
+
+  const save = () => {
+    const doc = attempt((d) =>
+      addTextDoc(d, {
+        name,
+        note: "",
+        ...access,
+        body: docTemplate(template).body,
+      }),
+    );
+    if (!doc) return;
+    onClose();
+    onCreated(doc.id);
+  };
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <fieldset>
+        <legend className="mb-1.5 text-sm font-medium">Mẫu</legend>
+        <div className="flex flex-col gap-2">
+          {DOC_TEMPLATES.map((t) => (
+            <label
+              key={t.key}
+              className="flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-sm has-checked:border-primary has-checked:bg-secondary"
+            >
+              <input
+                type="radio"
+                name="doc-template"
+                className="mt-1 accent-primary"
+                checked={template === t.key}
+                onChange={() => pick(t.key)}
+              />
+              <span className="min-w-0">
+                <span className="block font-medium">{t.name}</span>
+                <span className="block text-xs text-muted-foreground">{t.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <Field label="Tên tài liệu">
+        {(id) => (
+          <TextInput
+            id={id}
+            placeholder="Ví dụ Chính sách mua hàng"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        )}
+      </Field>
+      <AccessPicker value={access} onChange={setAccess} />
+      <DialogFooter>
+        <Button type="submit" size="lg">
+          Tạo và soạn nội dung
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -209,7 +348,7 @@ function useFile(doc: Doc) {
       const blob = new Blob([raw], {
         type: type === "text/plain" ? "text/plain;charset=utf-8" : type,
       });
-      const text = type === "text/plain" ? (await blob.slice(0, 4000).text()) : "";
+      const text = type === "text/plain" ? await blob.slice(0, 4000).text() : "";
       if (gone) return;
       url = URL.createObjectURL(blob);
       setFile({ blob, url, text });
@@ -320,12 +459,7 @@ function DocBody({ doc, owner, onClose }: { doc: Doc; owner: boolean; onClose: (
           </Field>
           <AccessPicker value={form} onChange={(access) => setForm({ ...form, ...access })} />
           <div className="flex justify-between gap-2">
-            <Button
-              type="button"
-              variant="destructive"
-              size="lg"
-              onClick={() => setAsking(true)}
-            >
+            <Button type="button" variant="destructive" size="lg" onClick={() => setAsking(true)}>
               <Trash2Icon />
               Xoá
             </Button>

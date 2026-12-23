@@ -28,12 +28,18 @@ export type Group = {
   price: number;
   /** Giá chưa do người dùng gõ tay, nên được thay bằng giá lần trước của khách */
   auto: boolean;
-  /** Mã đơn hoặc phiếu mà giá đang điền được lấy từ đó; null khi không phải giá tự điền */
+  /**
+   * Mã đơn hoặc phiếu mà giá đang điền được lấy từ đó, hoặc `FABRIC_PRICE` khi lấy từ
+   * Bảng thông tin vải; null khi không phải giá tự điền
+   */
   from: string | null;
   colors: ColorRow[];
 };
 
-export const numberText = (n: number) => (n ? qtyNum(n) : "");
+/** Giá trị của `Group.from` khi giá tự điền là giá bán tham khảo trong Bảng thông tin vải. */
+export const FABRIC_PRICE = "bang-vai";
+
+export const numberText =(n: number) => (n ? qtyNum(n) : "");
 
 export const blankGroup = (like?: Group): Group => ({
   key: nextKey(),

@@ -1,0 +1,465 @@
+"use client";
+
+import { useState } from "react";
+import { cn } from "cn";
+import { Trash2Icon, XIcon } from "lucide-react";
+import {
+  Confirm,
+  Field,
+  goldButton,
+  MoneyInput,
+  Picker,
+  Swatch,
+  TextInput,
+  useLast,
+} from "@/components/app/bits";
+import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
+import { ColorPicker } from "@/components/app/color-picker";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { colorCode, findColor, GRAY } from "@/lib/colors";
+import {
+  blankFabric,
+  colorStock,
+  deleteFabric,
+  fabricInput,
+  fabricUsage,
+  priceHistory,
+  saveFabric,
+  type FabricInput,
+} from "@/lib/fabrics";
+import { dateTime, fold, kg, num } from "@/lib/format";
+import { attempt, useData, useSessionUser } from "@/lib/store";
+import { toast } from "@/lib/toast";
+import type { Product } from "@/lib/types";
+
+export type FabricTarget = {
+  /** Đổi mỗi lần mở để hộp nhập lại từ đầu */
+  key: number;
+  /** null = vải mới */
+  id: number | null;
+};
+
+const PERS = (["kg", "m"] as const).map((value) => ({
+  value,
+  label: `đ/${value}`,
+}));
+const area =
+  "min-h-20 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+
+let editKey = 0;
+
+/** Số lần đổi giá hiện sẵn; nhiều hơn thì bấm để xem hết. */
+const RECENT = 4;
+const priceText = (x: { price: number; per: string }) =>
+  x.price ? `${num(x.price)} đ/${x.per}` : "Chưa có giá";
+
+/** Lịch sử giá bán tham khảo của một vải, lần mới nhất ở trên. */
+function PriceHistory({ product }: { product: Product }) {
+  const [all, setAll] = useState(false);
+  const rows = priceHistory(product);
+  const shown = all ? rows : rows.slice(0, RECENT);
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium">Lịch sử giá bán ({rows.length})</h3>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Chưa ghi nhận lần đặt hay đổi giá nào. Mỗi lần lưu giá mới sẽ hiện ở đây.
+        </p>
+      ) : (
+        <ol className="divide-y rounded-lg border text-sm">
+          {shown.map((r, i) => {
+            // Chỉ so được khi hai lần cùng cách tính (đ/kg hoặc đ/m) và đều có giá.
+            const diff =
+              r.prev && r.prev.per === r.per && r.prev.price > 0 && r.price > 0
+                ? r.price - r.prev.price
+                : null;
+            return (
+              <li key={rows.length - i} className="flex flex-wrap items-baseline gap-x-3 px-3 py-2">
+                <span className="font-semibold tabular-nums">
+                  {r.price ? priceText(r) : "Bỏ giá"}
+                </span>
+                <span className="text-muted-foreground">
+                  {!r.prev
+                    ? "giá đầu tiên"
+                    : diff
+                      ? `${diff > 0 ? "tăng" : "giảm"} ${num(Math.abs(diff))} đ`
+                      : `trước đó ${priceText(r.prev).toLowerCase()}`}
+                </span>
+                {i === 0 && (
+                  <span className="rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-secondary-foreground">
+                    Đang dùng
+                  </span>
+                )}
+                <span className="ml-auto text-muted-foreground">
+                  {dateTime(r.at)}
+                  {r.author && `, ${r.author}`}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {rows.length > RECENT && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-9 self-start text-primary"
+          onClick={() => setAll(!all)}
+        >
+          {all ? "Thu gọn" : `Xem cả ${rows.length} lần đổi giá`}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+/** Hộp xem một mã vải cùng bảng màu; người có quyền sửa Bảng thông tin vải thì sửa ngay tại đây. */
+export function FabricDialog({
+  target,
+  canEdit,
+  onClose,
+}: {
+  target: FabricTarget | null;
+  canEdit: boolean;
+  onClose: () => void;
+}) {
+  const data = useData();
+  const shown = useLast(target);
+  const product = data.products.find((p) => p.id === shown?.id) ?? null;
+  return (
+    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="sm:max-w-2xl"
+        bodyClassName="flex flex-col gap-0 overflow-hidden p-0 max-md:pt-0"
+      >
+        {shown &&
+          (canEdit ? (
+            <FabricForm key={shown.key} product={product} close={onClose} />
+          ) : (
+            product && <FabricCard product={product} />
+          ))}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Dòng "Kho còn…, … đơn đang đặt" của một mã vải. */
+function useUsageText(product: Product | null) {
+  const data = useData();
+  if (!product) return "";
+  const u = fabricUsage(data, product);
+  return [
+    u.stockRolls > 0 && `Kho còn ${u.stockRolls} cây, ${kg(u.stockKg)}`,
+    u.openOrders > 0 && `${u.openOrders} đơn đang đặt`,
+  ]
+    .filter(Boolean)
+    .join(". ");
+}
+
+function FabricCard({ product: p }: { product: Product }) {
+  const data = useData();
+  const usage = useUsageText(p);
+  const facts: [string, string][] = [
+    ["Khổ vải", p.width],
+    ["Định lượng", p.weight],
+    ["Thành phần", p.composition],
+    ["Giá bán tham khảo", p.price ? `${num(p.price)} đ/${p.per}` : ""],
+  ];
+  return (
+    <>
+      <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
+        <DialogTitle className="text-lg font-semibold">
+          {p.code} · {p.fabric}
+        </DialogTitle>
+        {usage && <DialogDescription>{usage}.</DialogDescription>}
+      </DialogHeader>
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+          {facts.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-sm text-muted-foreground">{label}</dt>
+              <dd className="font-medium">{value || "—"}</dd>
+            </div>
+          ))}
+        </dl>
+        {p.note && <p className="rounded-lg bg-muted px-3 py-2 whitespace-pre-line">{p.note}</p>}
+        <section>
+          <h3 className="mb-2 font-semibold">Bảng màu ({p.colors.length})</h3>
+          {p.colors.length === 0 ? (
+            <p className="text-muted-foreground">Vải này chưa có màu nào trong bảng.</p>
+          ) : (
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {p.colors.map((c) => {
+                const listed = findColor(data, c.name);
+                const left = colorStock(data, p, c.name);
+                return (
+                  <li
+                    key={c.name}
+                    className="flex items-center gap-2.5 rounded-lg border px-3 py-2"
+                  >
+                    <Swatch hex={listed?.hex ?? c.hex} className="size-7 rounded-md" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{c.name}</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {[listed && colorCode(listed), left > 0 && `kho còn ${left} cây`]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+        <PriceHistory product={p} />
+      </div>
+    </>
+  );
+}
+
+function FabricForm({ product, close }: { product: Product | null; close: () => void }) {
+  const data = useData();
+  const [form, setForm] = useState<FabricInput>(() =>
+    product ? fabricInput(product) : blankFabric(),
+  );
+  const [editing, setEditing] = useState<ColorEditTarget | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const set = (patch: Partial<FabricInput>) => setForm((f) => ({ ...f, ...patch }));
+  const usage = useUsageText(product);
+  const use = product ? fabricUsage(data, product) : null;
+  const used = !!use && use.rolls + use.imports + use.slips + use.orders > 0;
+  const author = useSessionUser()?.displayName ?? "";
+  // Giá đang gõ khác giá đã lưu: báo trước là lần lưu này sẽ ghi vào lịch sử giá.
+  const repriced =
+    !!product &&
+    (form.price !== product.price || (form.price > 0 && form.per !== product.per));
+
+  const addColor = (name: string) =>
+    setForm((f) =>
+      f.colors.some((c) => fold(c) === fold(name)) ? f : { ...f, colors: [...f.colors, name] },
+    );
+
+  const submit = () => {
+    const saved = attempt((d) => saveFabric(d, product?.id ?? null, form, author));
+    if (!saved) return;
+    toast(product ? `Đã lưu ${saved.code}.` : `Đã thêm ${saved.code} vào bảng.`);
+    close();
+  };
+
+  return (
+    <>
+      <form
+        className="flex min-h-0 flex-col"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
+          <DialogTitle className="text-lg font-semibold">
+            {product ? `Sửa ${product.code}` : "Thêm vải vào bảng"}
+          </DialogTitle>
+          <DialogDescription>
+            {product
+              ? usage
+                ? `${usage}.`
+                : "Thông tin và bảng màu của mã vải này."
+              : "Nhập thông tin vải và chọn các màu xưởng có bán cho vải này."}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+          <div className="grid gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+            <Field label="Mã vải">
+              {(id) => (
+                <TextInput
+                  id={id}
+                  autoFocus={!product}
+                  placeholder="Ví dụ TB-200"
+                  value={form.code}
+                  onChange={(e) => set({ code: e.target.value.toUpperCase() })}
+                />
+              )}
+            </Field>
+            <Field label="Tên vải">
+              {(id) => (
+                <TextInput
+                  id={id}
+                  placeholder="Ví dụ Cotton 4 chiều"
+                  value={form.fabric}
+                  onChange={(e) => set({ fabric: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)]">
+            <Field label="Khổ vải">
+              {(id) => (
+                <TextInput
+                  id={id}
+                  placeholder="Ví dụ 1m8"
+                  value={form.width}
+                  onChange={(e) => set({ width: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field label="Định lượng">
+              {(id) => (
+                <TextInput
+                  id={id}
+                  placeholder="Ví dụ 180 gsm"
+                  value={form.weight}
+                  onChange={(e) => set({ weight: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label="Giá bán tham khảo"
+              className="col-span-2 sm:col-span-1"
+              hint={
+                repriced && product
+                  ? `Đang là ${priceText(product).toLowerCase()}. Lưu sẽ ghi lần đổi này vào lịch sử giá.`
+                  : undefined
+              }
+            >
+              {(id) => (
+                <div className="grid grid-cols-[minmax(0,1fr)_5.25rem] gap-2">
+                  <MoneyInput id={id} value={form.price} onChange={(price) => set({ price })} />
+                  <Picker
+                    label="Giá tính theo"
+                    value={form.per}
+                    options={PERS}
+                    onChange={(per) => set({ per })}
+                  />
+                </div>
+              )}
+            </Field>
+          </div>
+          <Field label="Thành phần">
+            {(id) => (
+              <TextInput
+                id={id}
+                placeholder="Ví dụ 95% cotton, 5% spandex"
+                value={form.composition}
+                onChange={(e) => set({ composition: e.target.value })}
+              />
+            )}
+          </Field>
+          <Field label="Ghi chú" hint="Đặc tính, cách dùng, lưu ý khi tư vấn cho khách.">
+            {(id) => (
+              <textarea
+                id={id}
+                className={area}
+                value={form.note}
+                onChange={(e) => set({ note: e.target.value })}
+              />
+            )}
+          </Field>
+
+          <section className="flex flex-col gap-2">
+            <h3 className="text-sm font-medium">Bảng màu của vải ({form.colors.length})</h3>
+            {form.colors.length === 0 ? (
+              <p className="rounded-xl border border-dashed px-4 py-5 text-center text-muted-foreground">
+                Chưa có màu nào. Tìm và chọn màu ở ô bên dưới.
+              </p>
+            ) : (
+              <ul className="flex flex-wrap gap-2">
+                {form.colors.map((name) => {
+                  const listed = findColor(data, name);
+                  const left = product ? colorStock(data, product, name) : 0;
+                  return (
+                    <li
+                      key={name}
+                      className="flex items-center gap-2 rounded-lg border bg-card py-1 pr-1 pl-2.5"
+                    >
+                      <Swatch hex={listed?.hex ?? GRAY} className="size-5" />
+                      {listed && (
+                        <span className="text-muted-foreground tabular-nums">
+                          {colorCode(listed)}
+                        </span>
+                      )}
+                      <span className="font-medium">{listed?.name ?? name}</span>
+                      {left > 0 && <span className="text-sm text-primary">kho {left} cây</span>}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="size-8"
+                        aria-label={`Bỏ màu ${name} khỏi bảng màu`}
+                        onClick={() => set({ colors: form.colors.filter((c) => c !== name) })}
+                      >
+                        <XIcon />
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <ColorPicker
+              up
+              skip={form.colors}
+              placeholder="Thêm màu: gõ tên hoặc mã màu, ví dụ Trắng hay 12"
+              onPick={(c) => addColor(c.name)}
+              onCreate={(name) => setEditing({ key: ++editKey, id: null, name })}
+            />
+          </section>
+          {product && <PriceHistory product={product} />}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/50 p-4">
+          {product && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-11 text-destructive sm:h-10"
+              disabled={used}
+              title={used ? "Mã vải đã có cây, đơn hoặc phiếu nên không xoá được" : undefined}
+              onClick={() => setRemoving(true)}
+            >
+              <Trash2Icon />
+              Xoá
+            </Button>
+          )}
+          <div className="ml-auto grid grid-cols-2 gap-2 max-sm:w-full sm:flex">
+            <Button type="button" variant="outline" className="h-11 sm:h-10" onClick={close}>
+              Huỷ
+            </Button>
+            <Button type="submit" className={cn(goldButton, "h-11 sm:h-10")}>
+              {product ? "Lưu" : "Thêm vải"}
+            </Button>
+          </div>
+        </div>
+      </form>
+
+      <ColorEditDialog
+        target={editing}
+        onClose={() => setEditing(null)}
+        onSaved={(c) => addColor(c.name)}
+      />
+      <Confirm
+        open={removing}
+        onOpenChange={setRemoving}
+        title={`Xoá mã vải ${product?.code ?? ""}?`}
+        body="Mã vải này chưa có cây, đơn hay phiếu nào. Xoá xong vẫn thêm lại được sau."
+        action="Xoá mã vải"
+        onConfirm={() => {
+          if (!product) return;
+          const ok = attempt((d) => {
+            deleteFabric(d, product.id);
+            return true;
+          });
+          if (!ok) return;
+          toast(`Đã xoá ${product.code}.`);
+          close();
+        }}
+      />
+    </>
+  );
+}

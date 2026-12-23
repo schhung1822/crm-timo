@@ -91,8 +91,27 @@ const TABLES: Table[] = [
   {
     key: "products",
     table: "products",
-    cols: [col("id", INT), col("code", TXT), col("fabric", TXT), col("width", TXT), col("photos", TXTS)],
-    children: [list("product_colors", "product_id", "colors", [col("name", TXT), col("hex", TXT)])],
+    cols: [
+      col("id", INT),
+      col("code", TXT),
+      col("fabric", TXT),
+      col("width", TXT),
+      col("composition", TXT),
+      col("weight", TXT),
+      col("price", DBL),
+      col("per", TXT),
+      col("note", TXT),
+      col("photos", TXTS),
+    ],
+    children: [
+      list("product_colors", "product_id", "colors", [col("name", TXT), col("hex", TXT)]),
+      list("product_prices", "product_id", "prices", [
+        col("at", TS),
+        col("price", DBL),
+        col("per", TXT),
+        col("author", TXT),
+      ]),
+    ],
   },
   {
     key: "rolls",
@@ -291,8 +310,10 @@ const TABLES: Table[] = [
     table: "docs",
     cols: [
       col("id", INT),
+      col("kind", TXT),
       col("name", TXT),
       col("note", TXT),
+      col("body", TXT),
       col("file_name", TXT),
       col("type", TXT),
       col("size", INT),

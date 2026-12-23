@@ -109,17 +109,18 @@ export const SECTIONS: SectionInfo[] = [
     editable: true,
   },
   {
+    // Khoá vẫn là "colors" như lúc mục này còn là trang Màu sắc, để quyền đã lưu không mất.
     key: "colors",
-    label: "Màu sắc",
-    href: "/mau-sac",
-    hint: "Thêm, sửa tên và màu hiển thị, xoá màu trong danh sách màu dùng chung.",
+    label: "Bảng thông tin vải",
+    href: "/tai-lieu/bang-vai",
+    hint: "Nằm trong mục Tài liệu. Thêm, sửa thông tin và bảng màu của từng vải; thêm, sửa, gộp, xoá màu trong danh sách màu dùng chung.",
     editable: true,
   },
   {
     key: "docs",
     label: "Tài liệu",
     href: "/tai-lieu",
-    hint: "Xem tài liệu được chia sẻ cho vai trò. Tải lên và phân quyền tài liệu luôn chỉ chủ xưởng.",
+    hint: "Xem tài liệu được chia sẻ cho vai trò. Soạn, tải lên và phân quyền tài liệu luôn chỉ chủ xưởng.",
     editable: false,
   },
   {
@@ -221,9 +222,10 @@ export function permissionsFor(role: Role, saved?: Record<string, unknown> | nul
 /** Mục ứng với đường dẫn trang; null với trang không thuộc mục nào (Tài khoản, đăng nhập…). */
 export function sectionOfPath(pathname: string): Section | null {
   if (pathname === "/") return "today";
-  const hit = SECTIONS.find(
+  // Mục nằm trong mục khác (Bảng thông tin vải trong Tài liệu) thì đường dẫn dài hơn thắng.
+  const hit = SECTIONS.filter(
     (s) => s.href !== "/" && (pathname === s.href || pathname.startsWith(`${s.href}/`)),
-  );
+  ).sort((a, b) => b.href.length - a.href.length)[0];
   return hit?.key ?? null;
 }
 
@@ -258,7 +260,7 @@ export const WRITES: Partial<Record<Section, Collection[]>> = {
   customers: ["customers", "orders"],
   // Chốt giá nhập, tỷ giá và nhà cung cấp là ghi vào đơn hàng.
   suppliers: ["suppliers", "payments", "orders"],
-  // Đổi tên màu thì đổi theo ở mọi nơi đang dùng tên đó.
+  // Đổi tên màu thì đổi theo ở mọi nơi đang dùng tên đó; đổi mã vải thì các dòng đơn ghi mã đó đổi theo.
   colors: ["palette", "products", "rolls", "slips", "returns", "orders"],
 };
 

@@ -10,7 +10,7 @@ import { findProduct, lastSale, lineStock, qtyNum, parseQty, UNIT_LABEL } from "
 import { useData } from "@/lib/store";
 import type { Unit } from "@/lib/types";
 import { ColorDialog, type ColorTarget } from "./color-dialog";
-import type { ColorRow, Group } from "./lines";
+import { FABRIC_PRICE, type ColorRow, type Group } from "./lines";
 import { ProductInput, type ProductOption } from "./product-input";
 
 const UNITS = (["roll", "kg", "m"] as const).map((value) => ({ value, label: UNIT_LABEL[value] }));
@@ -63,6 +63,9 @@ export function ProductGroupCard({
         )
       : null;
   const same = sale && sale.price === g.price && sale.per === g.per;
+  // Khách chưa từng mua mã này thì gợi ý giá bán tham khảo ghi trong Bảng thông tin vải.
+  const listed = !sale && product?.price ? { price: product.price, per: product.per } : null;
+  const listedSame = listed && listed.price === g.price && listed.per === g.per;
   const qty = g.colors.reduce((n, c) => n + (parseQty(c.qty) || 0), 0);
 
   return (
@@ -118,7 +121,7 @@ export function ProductGroupCard({
               ) : null}
             </>
           ) : (
-            "Mã mới, chưa có trong kho. Tên vải sẽ hỏi lúc hàng về."
+            "Mã mới, chưa có trong Bảng thông tin vải. Tên vải sẽ hỏi lúc hàng về."
           )}
         </p>
       )}
@@ -213,6 +216,27 @@ export function ProductGroupCard({
               className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
               onClick={() =>
                 onPatch({ price: sale.price, per: sale.per, auto: true, from: sale.no })
+              }
+            >
+              Dùng giá này
+            </button>
+          )}
+        </p>
+      )}
+
+      {listed && (
+        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+          <span>
+            {listedSame
+              ? "Giá tham khảo trong Bảng thông tin vải"
+              : `Giá tham khảo trong Bảng thông tin vải: ${num(listed.price)} đ/${listed.per}`}
+          </span>
+          {!listedSame && (
+            <button
+              type="button"
+              className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
+              onClick={() =>
+                onPatch({ price: listed.price, per: listed.per, auto: true, from: FABRIC_PRICE })
               }
             >
               Dùng giá này

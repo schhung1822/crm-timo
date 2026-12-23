@@ -147,9 +147,9 @@ export function ColorPicker({
           {rows === 0 && (
             <li className="px-2.5 py-3 text-muted-foreground">
               {data.palette.length === 0
-                ? "Danh sách màu còn trống. Nhờ quản lý thêm màu ở mục Màu sắc."
+                ? "Danh sách màu còn trống. Nhờ quản lý thêm màu ở Bảng thông tin vải."
                 : typed
-                  ? `Không có màu “${typed}” trong danh sách. Nhờ quản lý thêm ở mục Màu sắc.`
+                  ? `Không có màu “${typed}” trong danh sách. Nhờ quản lý thêm ở Bảng thông tin vải.`
                   : "Đã chọn hết các màu trong danh sách."}
             </li>
           )}

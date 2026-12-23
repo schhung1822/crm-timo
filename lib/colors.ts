@@ -45,7 +45,7 @@ const normalizeHex = (hex: string) => {
   return short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : null;
 };
 
-/** Một màu được dùng ở đâu, để báo trước khi xoá và hiện ở trang Màu sắc. */
+/** Một màu được dùng ở đâu, để báo trước khi xoá và hiện ở tab Bảng màu của Bảng thông tin vải. */
 export function colorUsage(d: Data, name: string) {
   const same = (c: string) => fold(c) === fold(name.trim());
   const inStock = d.rolls.filter((r) => r.slipId === null && same(r.color));
@@ -197,7 +197,7 @@ export function requireColors(d: Data, names: string[], keep: string[] = []) {
     if (!name || kept.has(fold(name))) continue;
     need(
       findColor(d, name),
-      `Màu "${name}" chưa có trong danh sách màu. Hãy chọn màu trong danh sách, hoặc nhờ quản lý thêm màu mới ở mục Màu sắc.`,
+      `Màu "${name}" chưa có trong danh sách màu. Hãy chọn màu trong danh sách, hoặc nhờ quản lý thêm màu mới ở Tài liệu → Bảng thông tin vải.`,
     );
   }
 }

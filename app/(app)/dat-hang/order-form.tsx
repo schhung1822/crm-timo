@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { digits, money, today } from "@/lib/format";
 import {
   createOrder,
+  findProduct,
   lastSale,
   orderTotal,
   PHONE_DIGITS,
@@ -26,7 +27,7 @@ import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Order, Receipt, Stage } from "@/lib/types";
 import { LabelPicker } from "./labels";
-import { blankGroup, type Group, groupsOf, linesOf } from "./lines";
+import { blankGroup, FABRIC_PRICE, type Group, groupsOf, linesOf } from "./lines";
 import { ProductGroupCard } from "./product-group";
 import type { ProductOption } from "./product-input";
 
@@ -174,6 +175,10 @@ function OrderForm({
             order?.id ?? null,
           );
     if (sale) return { ...g, price: sale.price, per: sale.per, auto: true, from: sale.no };
+    // Khách chưa mua mã này: lấy giá tham khảo trong Bảng thông tin vải, nếu cùng cách tính tiền.
+    const listed = findProduct(data, g.product);
+    if (listed?.price && (g.unit === "roll" || g.unit === listed.per))
+      return { ...g, price: listed.price, per: listed.per, auto: true, from: FABRIC_PRICE };
     return g.from ? { ...g, price: 0, from: null } : g;
   };
   const refill = (key: number, patch: Partial<Group>) =>
@@ -211,7 +216,7 @@ function OrderForm({
   const lines = useMemo(() => linesOf(form.groups), [form.groups]);
   const filled = { lines: lines.filter((l) => l.product || l.qty || l.price) };
   const total = orderTotal(filled);
-  // Gợi ý mã hàng: mã trong kho, rồi mã từng được đặt mà kho chưa có.
+  // Gợi ý mã hàng: mã trong Bảng thông tin vải, rồi mã từng được đặt mà bảng chưa có.
   const options = useMemo<ProductOption[]>(() => {
     const inStock = data.products.map((p): ProductOption => {
       const s = stockOf(data, p);

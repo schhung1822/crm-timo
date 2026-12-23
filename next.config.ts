@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  // Mục Màu sắc đã gộp vào Tài liệu → Bảng thông tin vải; giữ đường dẫn cũ cho ai đã lưu.
+  redirects: async () => [
+    { source: "/mau-sac", destination: "/tai-lieu/bang-vai", permanent: false },
+  ],
   turbopack: {
     rules: {
       "*.css": {

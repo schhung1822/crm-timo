@@ -120,6 +120,12 @@ export const DEFAULT_SETTINGS: LeadSettings = {
 
 export const LEADS_PER_PAGE = 30;
 
+/**
+ * Bảng giá (USD) của actor quét hội nhóm dami_studio/facebook-groups-scraper trên Apify, xem ngày 23/12/2026:
+ * mỗi lượt chạy actor và mỗi bài lấy về. Dùng để ước tính chi phí và đặt trần chi phí cho lượt chạy.
+ */
+export const APIFY_PRICE = { run: 0.002, post: 0.0007 };
+
 // ---------------------------------------------------------------------------
 // Số điện thoại
 // ---------------------------------------------------------------------------

@@ -8,7 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { asJson, call } from "@/lib/api";
-import { scanSlots, settingsProblem, type LeadConfig, type LeadSettings } from "@/lib/leads";
+import {
+  APIFY_PRICE,
+  scanSlots,
+  settingsProblem,
+  type LeadConfig,
+  type LeadSettings,
+} from "@/lib/leads";
 import { messageOf } from "@/lib/session";
 import { useStaff } from "@/lib/staff";
 import { toast } from "@/lib/toast";
@@ -29,6 +35,7 @@ const INTERVALS = [
 const POSTS = [10, 20, 30, 50].map((n) => ({ value: n, label: `${n} bài mới nhất` }));
 
 const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+const usd = (n: number) => n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
 
 type Check = { ok: boolean; detail: string } | null;
 
@@ -220,7 +227,12 @@ export function ScanSettings({
               Mỗi ngày quét {slots.length} lần, vào lúc {slots.map(hhmm).join(", ")} (giờ Việt Nam).
               Với {activeGroups} hội nhóm đang bật, mỗi ngày lấy nhiều nhất khoảng{" "}
               {slots.length * activeGroups * form.postsPerGroup} bài. Apify và kie.ai tính phí theo
-              số bài này.
+              số bài này; riêng Apify nhiều nhất khoảng{" "}
+              {usd(
+                slots.length *
+                  (APIFY_PRICE.run + activeGroups * form.postsPerGroup * APIFY_PRICE.post),
+              )}{" "}
+              USD mỗi ngày.
             </p>
           )}
         </CardContent>

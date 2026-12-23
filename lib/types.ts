@@ -13,11 +13,36 @@ export type PaletteColor = {
   hex: string;
 };
 
+/**
+ * Một mã vải, cũng là một dòng của Bảng thông tin vải (mục Tài liệu). `colors` là bảng màu của vải,
+ * tên màu lấy từ danh sách màu dùng chung.
+ */
+/** Một lần đặt hoặc đổi giá bán tham khảo của mã vải. */
+export type PriceChange = {
+  /** Thời điểm đổi, ISO có giờ */
+  at: string;
+  /** Giá mới; 0 = bỏ giá */
+  price: number;
+  per: "kg" | "m";
+  /** Tên hiển thị của người đổi lúc đó; rỗng khi không rõ */
+  author: string;
+};
+
 export type Product = {
   id: number;
   code: string;
   fabric: string;
   width: string;
+  /** Thành phần sợi, ví dụ "95% cotton, 5% spandex" */
+  composition: string;
+  /** Định lượng, ví dụ "180 gsm" */
+  weight: string;
+  /** Giá bán tham khảo mỗi ký hoặc mét (`per`); 0 = chưa có */
+  price: number;
+  per: "kg" | "m";
+  /** Lịch sử giá bán tham khảo, lần cũ trước, lần mới sau; lần cuối khớp với `price` và `per` */
+  prices: PriceChange[];
+  note: string;
   colors: Color[];
   /** Mã ảnh chi tiết trong kho ảnh */
   photos: string[];
@@ -211,11 +236,17 @@ export type Settings = {
 
 export type Role = "owner" | "accountant" | "warehouse" | "sales";
 
-/** Một tệp tài liệu; nội dung tệp nằm ở kho tệp, `fileId` trỏ tới. */
+/**
+ * Một tài liệu. Dạng "file" là tệp tải lên: nội dung nằm ở kho tệp, `fileId` trỏ tới.
+ * Dạng "text" soạn và sửa ngay trên web: nội dung là HTML trong `body`, các trường của tệp để trống.
+ */
 export type Doc = {
   id: number;
+  kind: "file" | "text";
   name: string;
   note: string;
+  /** Nội dung tài liệu soạn trên web (HTML đã lọc); rỗng với tệp tải lên */
+  body: string;
   fileName: string;
   type: string;
   size: number;
@@ -224,6 +255,7 @@ export type Doc = {
   shared: boolean;
   /** Vai trò được đọc khi không phải tài liệu chung, ngoài chủ xưởng */
   roles: Role[];
+  /** Ngày tải lên; với tài liệu soạn trên web là ngày sửa gần nhất */
   date: string;
 };
 

@@ -188,7 +188,7 @@ function ColorForm({
           <DialogDescription>
             {product
               ? `${[product.fabric, product.width && `khổ ${product.width}`].filter(Boolean).join(", ")}. `
-              : "Mã mới, chưa có trong kho. Chọn màu trong danh sách rồi nhập số lượng. "}
+              : "Mã mới, chưa có trong Bảng thông tin vải. Chọn màu trong danh sách rồi nhập số lượng. "}
             Số lượng tính theo {unit}.
           </DialogDescription>
         </DialogHeader>
@@ -234,7 +234,7 @@ function ColorForm({
                       {!listed
                         ? "Chưa có trong danh sách màu, hãy bỏ màu này"
                         : !known
-                          ? "Chưa từng dùng cho mã này"
+                          ? "Chưa có trong bảng màu của mã này"
                           : `Kho còn ${rolls.length} cây, ${kg(weight)}`}
                     </p>
                   )}
@@ -277,7 +277,7 @@ function ColorForm({
           })}
           <div className="mt-1 flex flex-col gap-1.5">
             <label htmlFor="color-pick" className="text-sm font-medium">
-              Thêm màu khác từ danh sách
+              {product?.colors.length ? "Thêm màu ngoài bảng màu của mã này" : "Thêm màu từ danh sách"}
             </label>
             <ColorPicker
               id="color-pick"
@@ -291,7 +291,7 @@ function ColorForm({
             />
             {!canEditColors && (
               <p className="text-sm text-muted-foreground">
-                Chưa có màu cần tìm? Nhờ quản lý thêm vào Danh sách màu.
+                Chưa có màu cần tìm? Nhờ quản lý thêm vào Bảng thông tin vải.
               </p>
             )}
           </div>

@@ -44,6 +44,13 @@ export function date(iso: string) {
   return `${d}/${m}/${y}`;
 }
 
+/** "23/12/2026 15:40" theo giờ của máy, từ một mốc thời gian ISO có giờ. */
+export function dateTime(iso: string) {
+  const t = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${date(toISODate(t))} ${p(t.getHours())}:${p(t.getMinutes())}`;
+}
+
 /** "Ngày 9 tháng 12 năm 2026", như dòng ngày trên phiếu giấy. */
 export function longDate(iso: string) {
   const [y, m, d] = iso.split("-");

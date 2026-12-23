@@ -1,7 +1,9 @@
 import {
+  APIFY_PRICE,
   currentSlot,
   extractPhones,
   normalizePhone,
+  parseGroupUrl,
   safeFacebookUrl,
   type LeadRun,
   type LeadSettings,
@@ -19,7 +21,7 @@ import {
 
 /**
  * Một lượt quét lead:
- *   1. Gọi Apify lấy các bài mới nhất của từng hội nhóm đang bật.
+ *   1. Gọi Apify lấy các bài mới nhất của các hội nhóm đang bật, gộp chung một lượt chạy actor.
  *   2. Bỏ những bài đã đọc ở lượt trước.
  *   3. Gửi bài mới cho AI trên kie.ai phân loại: cần mua / quảng cáo, mời hàng / khác.
  *   4. Lưu bài cần mua thành lead, tách số điện thoại, chia cho nhân viên Bán hàng nếu đã bật.
@@ -31,8 +33,12 @@ import {
 const env = (k: string) => process.env[k]?.trim() ?? "";
 const apifyBase = () => (env("APIFY_BASE_URL") || "https://api.apify.com").replace(/\/+$/, "");
 const kieBase = () => (env("KIE_BASE_URL") || "https://api.kie.ai").replace(/\/+$/, "");
-/** Actor quét hội nhóm; trong đường dẫn API, dấu "/" giữa tên tài khoản và tên actor viết thành "~". */
-const actorId = () => (env("APIFY_ACTOR") || "apify/facebook-groups-scraper").replace("/", "~");
+/**
+ * Actor quét hội nhóm; trong đường dẫn API, dấu "/" giữa tên tài khoản và tên actor viết thành "~".
+ * Đầu vào, cách đọc kết quả và bảng giá (APIFY_PRICE) bên dưới đều viết theo actor mặc định này.
+ */
+const actorId = () =>
+  (env("APIFY_ACTOR") || "dami_studio/facebook-groups-scraper").replace("/", "~");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reason = (e: unknown) =>
@@ -88,10 +94,19 @@ async function apify<T>(
   return body as T;
 }
 
-type ApifyRun = { id: string; status: string; defaultDatasetId: string };
+type ApifyRun = { id: string; status: string; statusMessage?: string | null; defaultDatasetId: string };
 const TERMINAL = new Set(["SUCCEEDED", "FAILED", "TIMED-OUT", "ABORTED"]);
-/** Một hội nhóm quét quá ngần này thì dừng, để một nhóm treo không giữ cả lượt. */
+/** Một lượt chạy actor quá ngần này thì dừng, để một lượt treo không giữ cả lượt quét. */
 const RUN_LIMIT_MS = 8 * 60_000;
+/** Số hội nhóm nhiều nhất trong một lượt chạy actor (mức của gói Apify miễn phí). */
+const GROUPS_PER_RUN = 50;
+
+/**
+ * Trần chi phí của một lượt chạy actor, gấp đôi mức tính theo bảng giá, để actor đổi giá hay chạy sai
+ * cũng không tiêu quá tay. Chạm trần thì actor dừng và các nhóm trong lượt đó báo lỗi.
+ */
+const costCap = (posts: number) =>
+  Number((2 * (APIFY_PRICE.run + posts * APIFY_PRICE.post) + 0.005).toFixed(4));
 
 export type RawPost = {
   key: string;
@@ -116,10 +131,12 @@ function when(v: unknown): Date | null {
   return null;
 }
 
-/** Đổi một dòng kết quả của actor thành bài viết; null nếu thiếu nội dung hoặc link. */
+/** Đổi một dòng kết quả của actor thành bài viết; null nếu không phải bài viết, thiếu nội dung hoặc link. */
 export function toPost(item: unknown, source: Pick<LeadSource, "url">): RawPost | null {
   if (!item || typeof item !== "object") return null;
   const x = item as Record<string, unknown>;
+  // Actor còn ghi dòng báo tình trạng (ok: false) và dòng bình luận vào cùng bảng kết quả.
+  if (x.ok === false || (text(x.recordType) && x.recordType !== "post")) return null;
   const body = text(x.text) || text(x.message) || text(x.postText) || text(x.content);
   const id = idText(x.legacyId) || idText(x.postId) || idText(x.id);
   const url =
@@ -130,15 +147,19 @@ export function toPost(item: unknown, source: Pick<LeadSource, "url">): RawPost 
   if (!body || !url) return null;
   const user = (x.user && typeof x.user === "object" ? x.user : {}) as Record<string, unknown>;
   const userId = idText(user.id);
+  const name = text(user.name) || text(x.userName) || text(x.authorName);
+  // Bài đăng ẩn danh vẫn có một mã số, nhưng mã đó không dẫn tới trang cá nhân nào.
+  const anonymous = /^anonymous (participant|member)$/i.test(name);
   return {
     key: id ? `fb:${id}` : `url:${url.split("?")[0]}`,
     url,
     text: body.slice(0, 5000),
-    author: (text(user.name) || text(x.userName) || text(x.authorName)).slice(0, 120),
-    authorUrl:
-      safeFacebookUrl(user.profileUrl) ??
-      safeFacebookUrl(user.url) ??
-      (/^\d+$/.test(userId) ? `https://www.facebook.com/${userId}` : ""),
+    author: anonymous ? "Người đăng ẩn danh" : name.slice(0, 120),
+    authorUrl: anonymous
+      ? ""
+      : (safeFacebookUrl(user.profileUrl) ??
+        safeFacebookUrl(user.url) ??
+        (/^\d+$/.test(userId) ? `https://www.facebook.com/${userId}` : "")),
     postedAt: when(x.time) ?? when(x.timestamp) ?? when(x.date),
     groupTitle: text(x.groupTitle).slice(0, 200),
   };
@@ -151,49 +172,129 @@ function sinceOf(source: LeadSource, now: number) {
   return new Date(Math.max(oldest, new Date(source.lastScannedAt).getTime() - 20 * 60_000));
 }
 
-/** Các bài mới nhất của một hội nhóm, lấy qua Apify. */
-export async function fetchGroupPosts(source: LeadSource, limit: number): Promise<RawPost[]> {
-  const input = {
-    startUrls: [{ url: source.url }],
-    resultsLimit: limit,
-    viewOption: "CHRONOLOGICAL",
-    onlyPostsNewerThan: sinceOf(source, Date.now()).toISOString(),
-  };
+/** Mã actor báo khi nhóm chỉ đơn giản là không có bài mới, hoặc hết bài để đọc: không phải lỗi. */
+const QUIET = new Set(["NO_RESULTS", "STOPPED_EARLY", "FILTER_TOO_RARE", "FREE_PLAN", "COMMENTS_OFF"]);
+const COST_LIMIT_MESSAGE =
+  "Lượt quét chạm trần chi phí nên chưa lấy hết bài. Có thể actor đã đổi giá, hãy xem lại trên Apify.";
+
+function diagnosticMessage(code: string, details: string) {
+  if (code === "NO_PUBLIC_POSTS" || code === "NOT_FOUND" || code === "BAD_INPUT")
+    return "Không đọc được bài của nhóm này. Hãy kiểm tra lại link, và lưu ý chỉ quét được nhóm công khai.";
+  if (["RATE_LIMITED", "NOT_SERVED", "TARGET_ERROR", "NETWORK"].includes(code))
+    return "Facebook đang giới hạn lượt đọc nên chưa lấy được bài của nhóm này. Lượt sau sẽ thử lại.";
+  if (code === "COST_LIMIT") return COST_LIMIT_MESSAGE;
+  return `Actor quét hội nhóm báo lỗi ${code}${details ? `: ${details.slice(0, 200)}` : ""}.`;
+}
+
+/** Chạy actor một lượt và trả về các dòng kết quả. */
+async function runActor(input: Record<string, unknown>, cap: number, maxItems: number) {
   let run = (
-    await apify<{ data: ApifyRun }>(`/v2/acts/${actorId()}/runs?waitForFinish=60`, {
-      method: "POST",
-      body: input,
-    })
+    await apify<{ data: ApifyRun }>(
+      `/v2/acts/${actorId()}/runs?waitForFinish=60&maxTotalChargeUsd=${cap}`,
+      { method: "POST", body: input },
+    )
   ).data;
   const deadline = Date.now() + RUN_LIMIT_MS;
   while (!TERMINAL.has(run.status)) {
     if (Date.now() > deadline) {
       await apify(`/v2/actor-runs/${run.id}/abort`, { method: "POST" }).catch(() => {});
-      throw new HttpError(504, "Apify quét quá 8 phút chưa xong nên đã dừng nhóm này.");
+      throw new HttpError(504, "Apify quét quá 8 phút chưa xong nên đã dừng lượt này.");
     }
     run = (await apify<{ data: ApifyRun }>(`/v2/actor-runs/${run.id}?waitForFinish=60`)).data;
   }
   if (run.status !== "SUCCEEDED")
     throw new HttpError(502, `Apify báo lượt quét không thành công (${run.status}).`);
   const items = await apify<unknown>(
-    `/v2/datasets/${run.defaultDatasetId}/items?clean=true&format=json&limit=${limit * 3}`,
+    `/v2/datasets/${run.defaultDatasetId}/items?clean=true&format=json&limit=${maxItems}`,
   );
-  const list = Array.isArray(items) ? items : [];
-  const posts = list.map((i) => toPost(i, source)).filter((p): p is RawPost => p !== null);
-  if (!posts.length) {
-    // Actor thường báo lỗi của nhóm (nhóm kín, link sai) bằng một dòng kết quả có trường "error".
-    const failed = list.find(
-      (i) => i && typeof i === "object" && text((i as Record<string, unknown>).error),
-    ) as Record<string, unknown> | undefined;
-    if (failed)
-      throw new HttpError(
-        502,
-        `Apify không đọc được nhóm này: ${(text(failed.errorDescription) || text(failed.error)).slice(0, 200)}. Lưu ý chỉ quét được nhóm công khai.`,
+  return {
+    items: Array.isArray(items) ? items : [],
+    // Chạm trần chi phí giữa chừng thì actor không ghi dòng báo nào, chỉ nói trong lời nhắn của lượt chạy.
+    capped: /maximum cost/i.test(run.statusMessage ?? ""),
+  };
+}
+
+export type GroupPosts = { source: LeadSource; posts: RawPost[]; error: string };
+
+/** Một lượt chạy actor cho nhiều hội nhóm có chung mốc `since`; chia kết quả về từng nhóm. */
+async function fetchChunk(sources: LeadSource[], since: string, limit: number): Promise<GroupPosts[]> {
+  const out = new Map(sources.map((s) => [s.id, { source: s, posts: [] as RawPost[], error: "" }]));
+  const byKey = new Map(sources.map((s) => [parseGroupUrl(s.url)?.key ?? s.url.toLowerCase(), s.id]));
+  const total = limit * sources.length;
+  const { items, capped } = await runActor(
+    {
+      startUrls: sources.map((s) => ({ url: s.url })),
+      resultsLimit: total,
+      maxPostsPerGroup: limit,
+      viewOption: "CHRONOLOGICAL",
+      onlyPostsNewerThan: since,
+      // Bài chỉ có ảnh thì AI không đọc được: để actor bỏ qua, giá chưa bằng một phần ba một bài thường.
+      skipPostsWithoutText: true,
+    },
+    costCap(total),
+    total + sources.length * 5 + 10,
+  );
+  /** Nhóm mà một dòng kết quả thuộc về: theo link đã gửi đi, rồi tới mã nhóm. */
+  const ownerOf = (x: Record<string, unknown>) => {
+    if (sources.length === 1) return out.get(sources[0].id);
+    for (const v of [x.inputUrl, x.facebookUrl]) {
+      const key = typeof v === "string" ? parseGroupUrl(v)?.key : undefined;
+      if (key && byKey.has(key)) return out.get(byKey.get(key)!);
+    }
+    const groupId = idText(x.groupId);
+    return groupId && byKey.has(groupId) ? out.get(byKey.get(groupId)!) : undefined;
+  };
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const x = item as Record<string, unknown>;
+    const owner = ownerOf(x);
+    const code = text(x.code) || (text(x.error) ? "ERROR" : "");
+    if (x.ok === false || code) {
+      if (QUIET.has(code)) continue;
+      const message = diagnosticMessage(
+        code || "ERROR",
+        text(x.details) || text(x.errorDescription) || text(x.error),
       );
+      // Dòng báo lỗi không gắn với nhóm nào là lỗi của cả lượt chạy.
+      for (const g of owner ? [owner] : out.values()) g.error ||= message;
+      continue;
+    }
+    const post = owner && toPost(x, owner.source);
+    // Một bài có thể xuất hiện hai lần trong kết quả (bài ghim, bài được đẩy lên): giữ bản đầu.
+    if (post && owner.posts.length < limit && !owner.posts.some((p) => p.key === post.key))
+      owner.posts.push(post);
   }
-  // Một bài có thể xuất hiện hai lần trong kết quả (bài ghim, bài được đẩy lên): giữ bản đầu.
-  const unique = new Map(posts.map((p) => [p.key, p] as const).reverse());
-  return [...unique.values()].reverse().slice(0, limit);
+  // Giữ các bài đã lấy, nhưng báo lỗi để mốc quét đứng yên và lượt sau lấy lại phần còn thiếu.
+  if (capped) for (const g of out.values()) g.error ||= COST_LIMIT_MESSAGE;
+  return [...out.values()];
+}
+
+/**
+ * Các bài mới nhất của các hội nhóm, lấy qua Apify. Actor tính phí mỗi lượt chạy nên gộp các nhóm
+ * vào chung một lượt; nhóm có mốc quét khác (mới thêm, hoặc lượt trước lỗi) thì chạy lượt riêng,
+ * để không phải mua lại bài cũ của những nhóm khác.
+ */
+export async function fetchPosts(sources: LeadSource[], limit: number): Promise<GroupPosts[]> {
+  const now = Date.now();
+  const bySince = new Map<string, LeadSource[]>();
+  for (const s of sources) {
+    const since = sinceOf(s, now).toISOString();
+    bySince.set(since, [...(bySince.get(since) ?? []), s]);
+  }
+  const chunks: { since: string; sources: LeadSource[] }[] = [];
+  for (const [since, list] of bySince)
+    for (let i = 0; i < list.length; i += GROUPS_PER_RUN)
+      chunks.push({ since, sources: list.slice(i, i + GROUPS_PER_RUN) });
+  const done = await mapLimit(chunks, 3, async (c) => {
+    try {
+      return await fetchChunk(c.sources, c.since, limit);
+    } catch (e) {
+      const error = messageOf(e);
+      return c.sources.map((source) => ({ source, posts: [] as RawPost[], error }));
+    }
+  });
+  const byId = new Map(done.flat().map((g) => [g.source.id, g]));
+  return sources.map((s) => byId.get(s.id)!);
 }
 
 /** Thử khoá Apify bằng một lệnh đọc thông tin tài khoản (không tốn phí). */
@@ -441,14 +542,8 @@ export async function executeRun(runId: number): Promise<ScanResult> {
     const settings = await loadLeadSettings();
     result.groups = sources.length;
 
-    // 1. Lấy bài của từng nhóm, vài nhóm một lúc.
-    const fetched = await mapLimit(sources, 3, async (source) => {
-      try {
-        return { source, posts: await fetchGroupPosts(source, settings.postsPerGroup), error: "" };
-      } catch (e) {
-        return { source, posts: [] as RawPost[], error: messageOf(e) };
-      }
-    });
+    // 1. Lấy bài của các nhóm.
+    const fetched = await fetchPosts(sources, settings.postsPerGroup);
     const failed = fetched.filter((f) => f.error);
     if (failed.length === fetched.length) problems.push(failed[0].error);
     else if (failed.length) problems.push(`${failed.length}/${fetched.length} hội nhóm quét lỗi.`);

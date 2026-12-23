@@ -345,6 +345,33 @@ const COLORS: Record<string, string> = {
 };
 
 /** Dữ liệu mẫu hư cấu, dựng bằng chính các nghiệp vụ thật nên luôn khớp sổ. */
+/** Giá bán tham khảo kèm vài lần đổi giá, để Bảng thông tin vải có sẵn lịch sử giá. */
+function addSamplePrices(d: Data) {
+  const steps: Record<string, [days: number, price: number][]> = {
+    "CT-210": [[120, 128_000], [45, 132_000], [9, 135_000]],
+    "ML-150": [[90, 71_000], [20, 74_000]],
+    "LV-320": [[60, 69_000]],
+    "TL-160": [[100, 78_000], [40, 76_000]],
+    "RB-240": [[75, 142_000]],
+    "CS-220": [[80, 95_000], [30, 98_000]],
+    "IL-180": [[50, 96_000], [6, 97_000]],
+    "NB-300": [[35, 118_000]],
+    "TB-190": [[28, 134_000]],
+  };
+  for (const p of d.products) {
+    const list = steps[p.code];
+    if (!list) continue;
+    // 9 giờ sáng giờ Việt Nam.
+    p.prices = list.map(([days, price]) => ({
+      at: `${ago(days)}T02:00:00.000Z`,
+      price,
+      per: "kg",
+      author: "Quản trị viên",
+    }));
+    p.price = list.at(-1)![1];
+  }
+}
+
 export function sampleData(): Data {
   const d = emptyData();
   d.sample = true;
@@ -549,5 +576,6 @@ export function sampleData(): Data {
   sell(moc, 1, take(interlock, "Hồng đào", 2, 97_000));
   addSampleOrders(d);
   addSampleDocs(d);
+  addSamplePrices(d);
   return d;
 }

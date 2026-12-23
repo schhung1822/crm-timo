@@ -182,7 +182,7 @@ function ReceiveForm({
               {unlisted && !stocked && (
                 <p className="rounded-lg bg-warning-soft px-3 py-2 text-warning">
                   Màu “{ordered.color}” chưa có trong Danh sách màu nên chưa nhập kho được. Nhờ quản
-                  lý thêm màu này ở mục Màu sắc, hoặc sửa lại màu của đơn.
+                  lý thêm màu này ở Bảng thông tin vải, hoặc sửa lại màu của đơn.
                 </p>
               )}
               {!stocked && isNew(l.line) && (

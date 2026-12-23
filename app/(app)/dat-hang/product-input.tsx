@@ -8,8 +8,8 @@ import { fold, matches } from "@/lib/format";
 export type ProductOption = { code: string; detail: string; note: string };
 
 /**
- * Ô gõ mã hàng: gõ vài chữ là hiện mã trong kho để chọn nhanh; mã chưa có thì cứ gõ tiếp,
- * coi như mã mới. Enter chọn mã đang sáng, hoặc (khi đã gõ xong) mở phần chọn màu.
+ * Ô gõ mã hàng: bấm vào là hiện các mã trong Bảng thông tin vải, gõ vài chữ để lọc; mã chưa có
+ * thì cứ gõ tiếp, coi như mã mới. Enter chọn mã đang sáng, hoặc (khi đã gõ xong) mở phần chọn màu.
  */
 export function ProductInput({
   id,
@@ -31,7 +31,7 @@ export function ProductInput({
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const typed = value.trim();
-  const found = options.filter((o) => !typed || matches(typed, o.code, o.detail)).slice(0, 8);
+  const found = options.filter((o) => !typed || matches(typed, o.code, o.detail)).slice(0, 30);
   // Gõ đủ một mã duy nhất thì khỏi gợi ý nữa.
   const exact = found.length === 1 && fold(found[0].code) === fold(typed);
   const visible = open && found.length > 0 && !exact;
@@ -51,7 +51,7 @@ export function ProductInput({
         aria-controls={list}
         aria-autocomplete="list"
         aria-activedescendant={visible ? `${list}-${active}` : undefined}
-        placeholder="Gõ mã hàng, ví dụ TB-200"
+        placeholder="Chọn hoặc gõ mã vải, ví dụ TB-200"
         value={value}
         onChange={(e) => {
           onChange(e.target.value);

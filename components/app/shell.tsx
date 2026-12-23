@@ -14,11 +14,11 @@ import {
   FolderIcon,
   LayersIcon,
   LayoutDashboardIcon,
-  PaletteIcon,
   PackagePlusIcon,
   RadarIcon,
   SettingsIcon,
   ShieldCheckIcon,
+  SwatchBookIcon,
   TruckIcon,
   UsersIcon,
   type LucideIcon,
@@ -50,15 +50,26 @@ const OFFICE: NavItem[] = [
   { href: "/lead", label: "Lead", icon: RadarIcon },
   { href: "/khach-hang", label: "Khách hàng", icon: UsersIcon },
   { href: "/nha-cung-cap", label: "Nhà cung cấp", icon: FactoryIcon },
-  { href: "/mau-sac", label: "Màu sắc", icon: PaletteIcon },
   { href: "/tai-lieu", label: "Tài liệu", icon: FolderIcon },
   { href: "/bao-cao", label: "Báo cáo", icon: ChartColumnIcon },
   { href: "/cai-dat", label: "Cài đặt", icon: SettingsIcon },
 ];
 /** Chỉ chủ xưởng thấy: cấp và quản lý tài khoản đăng nhập. */
 const ACCOUNTS: NavItem = { href: "/tai-khoan", label: "Tài khoản", icon: ShieldCheckIcon };
-const officeFor = (owner: boolean) =>
-  owner ? [...OFFICE.slice(0, -1), ACCOUNTS, ...OFFICE.slice(-1)] : OFFICE;
+/** Bảng thông tin vải nằm trong Tài liệu; chỉ hiện riêng trên menu khi vai trò không được xem Tài liệu. */
+const FABRICS: NavItem = {
+  href: "/tai-lieu/bang-vai",
+  label: "Bảng thông tin vải",
+  icon: SwatchBookIcon,
+};
+const officeFor = (owner: boolean, p: Permissions | undefined) => {
+  if (owner) return [...OFFICE.slice(0, -1), ACCOUNTS, ...OFFICE.slice(-1)];
+  if (!p || p.docs !== "none") return OFFICE;
+  return OFFICE.map((i) => (i.href === "/tai-lieu" ? FABRICS : i));
+};
+/** Mục của menu đang mở: chính trang đó hoặc một trang con (ví dụ một tài liệu trong Tài liệu). */
+const isActive = (pathname: string, href: string) =>
+  pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
 
 /** Ẩn khỏi menu những mục vai trò không được xem. Chưa biết quyền (đang tải) thì hiện đủ. */
 // Chưa biết quyền (phiên chưa tải xong) thì chưa hiện mục nào, để không loé ra mục sẽ bị ẩn.
@@ -120,7 +131,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const perms = user?.permissions;
   const daily = visible(DAILY, perms);
   const phone = visible(PHONE, perms);
-  const office = visible(officeFor(user?.role === "owner"), perms);
+  const office = visible(officeFor(user?.role === "owner", perms), perms);
   const extra = visible([IMPORT, ...office], perms);
   const section = sectionOfPath(pathname);
   const level = section && perms ? perms[section] : "edit";
@@ -139,7 +150,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {children}
       </ReadOnlyContext.Provider>
     );
-  const inOffice = extra.some((i) => i.href === pathname);
+  const inOffice = extra.some((i) => isActive(pathname, i.href));
   const tab =
     "flex flex-1 flex-col items-center gap-1 py-2 text-xs font-medium text-muted-foreground outline-none focus-visible:bg-muted";
 
@@ -149,13 +160,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <Brand />
         <nav aria-label="Chính" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
           {daily.map((i) => (
-            <SideLink key={i.href} item={i} active={pathname === i.href} onIndigo />
+            <SideLink key={i.href} item={i} active={isActive(pathname, i.href)} onIndigo />
           ))}
           {daily.length > 0 && office.length > 0 && (
             <div className="my-3 border-t border-white/20" />
           )}
           {office.map((i) => (
-            <SideLink key={i.href} item={i} active={pathname === i.href} onIndigo />
+            <SideLink key={i.href} item={i} active={isActive(pathname, i.href)} onIndigo />
           ))}
         </nav>
         <div className="flex flex-col gap-1 border-t border-white/20 pt-3">
@@ -183,8 +194,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Link
             key={i.href}
             href={i.href}
-            aria-current={pathname === i.href ? "page" : undefined}
-            className={cn(tab, pathname === i.href && "text-primary")}
+            aria-current={isActive(pathname, i.href) ? "page" : undefined}
+            className={cn(tab, isActive(pathname, i.href) && "text-primary")}
           >
             <i.icon className="size-5" />
             {i.label}
@@ -207,7 +218,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </DialogHeader>
           <div className="-mx-2 flex flex-col gap-1" onClick={() => setMore(false)}>
             {extra.map((i) => (
-              <SideLink key={i.href} item={i} active={pathname === i.href} />
+              <SideLink key={i.href} item={i} active={isActive(pathname, i.href)} />
             ))}
           </div>
           {user && (
