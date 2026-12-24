@@ -4,20 +4,19 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
-import { DownloadIcon, PencilIcon, PrinterIcon, Trash2Icon } from "lucide-react";
+import { PencilIcon, PrinterIcon, Trash2Icon } from "lucide-react";
 import { Confirm, Empty, Field, goldButton, TextInput } from "@/components/app/bits";
-import { BrandIcon } from "@/components/app/brand-icon";
 import {
-  htmlPage,
-  isEmptyHtml,
-  RichEditor,
-  RichText,
-  sanitizeHtml,
-} from "@/components/app/rich-text";
+  PdfDownload,
+  PdfNotice,
+  pdfName,
+  PdfShare,
+  usePdfFile,
+} from "@/components/app/pdf-actions";
+import { isEmptyHtml, RichEditor, RichText, sanitizeHtml } from "@/components/app/rich-text";
 import { Button } from "@/components/ui/button";
 import { canRead, deleteDoc, readers, updateTextDoc } from "@/lib/docs";
 import { date } from "@/lib/format";
-import { downloadFile, shareFile, ZALO } from "@/lib/share";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Doc } from "@/lib/types";
@@ -52,17 +51,18 @@ export function TextDocView() {
   return <TextDoc key={doc.id} doc={doc} owner={data.role === "owner"} />;
 }
 
-/** Tên tệp tải về: bỏ các ký tự hệ điều hành không cho đặt. */
-const fileName = (name: string) =>
-  `${name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "tai-lieu"}.doc`;
-
 function TextDoc({ doc, owner }: { doc: Doc; owner: boolean }) {
   const router = useRouter();
   // Vừa tạo xong (đường dẫn kết thúc bằng #sua) thì mở thẳng chế độ sửa.
   const [editing, setEditing] = useState(() => owner && location.hash === "#sua");
-
-  const file = () =>
-    new File([htmlPage(doc.name, doc.body)], fileName(doc.name), { type: "application/msword" });
+  const shop = useData().settings.shopName;
+  const empty = isEmptyHtml(doc.body);
+  // Tải về và gửi đi đều là tệp PDF, dựng sẵn khi đang xem; lúc đang sửa hay tài liệu trống thì thôi.
+  const pdf = usePdfFile(
+    pdfName(doc.name),
+    editing || empty ? null : JSON.stringify([doc.name, doc.note, doc.date, doc.body, shop]),
+    (make) => make.textDoc(doc, sanitizeHtml(doc.body), shop),
+  );
 
   if (editing)
     return (
@@ -76,21 +76,12 @@ function TextDoc({ doc, owner }: { doc: Doc; owner: boolean }) {
       />
     );
 
-  const empty = isEmptyHtml(doc.body);
   return (
     // Chủ xưởng có cột thông tin bên phải, cùng chỗ với cột tuỳ chọn lúc sửa, nên bấm "Sửa" nội
     // dung không nhảy chỗ. Người đọc khác chỉ có tài liệu nằm giữa trang.
     <div className={cn(page, owner && pageWithSide)}>
       <Crumbs title={doc.name}>
-        <Button
-          variant="ghost"
-          className="h-10"
-          disabled={empty}
-          onClick={() => downloadFile(file(), fileName(doc.name))}
-        >
-          <DownloadIcon />
-          <span className="max-sm:sr-only">Tải về</span>
-        </Button>
+        <PdfDownload pdf={pdf} off={empty} />
         <Button
           variant="outline"
           className="h-10 bg-card"
@@ -100,15 +91,7 @@ function TextDoc({ doc, owner }: { doc: Doc; owner: boolean }) {
           <PrinterIcon />
           <span className="max-sm:sr-only">In</span>
         </Button>
-        <Button
-          variant="outline"
-          className="h-10 bg-card"
-          disabled={empty}
-          onClick={() => void shareFile(file(), ZALO)}
-        >
-          <BrandIcon app={ZALO} className="size-5 rounded-md" />
-          <span className="max-sm:sr-only">Gửi Zalo</span>
-        </Button>
+        <PdfShare pdf={pdf} />
         {owner && (
           <Button className={cn(goldButton, "h-10")} onClick={() => setEditing(true)}>
             <PencilIcon />
@@ -116,6 +99,7 @@ function TextDoc({ doc, owner }: { doc: Doc; owner: boolean }) {
           </Button>
         )}
       </Crumbs>
+      <PdfNotice pdf={pdf} className="mb-4" />
 
       <div className={cn(owner && columns)}>
         <article className="min-w-0 rounded-xl border bg-card px-5 py-6 md:px-10 md:py-9">

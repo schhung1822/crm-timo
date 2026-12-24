@@ -93,12 +93,14 @@ function AddTiles({ busy, onFiles }: { busy?: boolean; onFiles: (files: File[]) 
 export function PhotoDrafts({
   files,
   onChange,
+  className,
 }: {
   files: File[];
   onChange: (files: File[]) => void;
+  className?: string;
 }) {
   return (
-    <div className={grid}>
+    <div className={cn(grid, className)}>
       {files.map((f, i) => (
         <div key={`${f.name}-${i}`} className="relative aspect-square">
           <Draft file={f} />

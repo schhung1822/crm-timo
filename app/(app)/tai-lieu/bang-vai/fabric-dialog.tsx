@@ -15,6 +15,7 @@ import {
 } from "@/components/app/bits";
 import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
 import { ColorPicker } from "@/components/app/color-picker";
+import { addPhotos, PhotoDrafts, PhotoGallery } from "@/components/app/photo-gallery";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { addProductPhotos, removeProductPhoto } from "@/lib/actions";
 import { colorCode, findColor, GRAY } from "@/lib/colors";
 import {
   blankFabric,
@@ -120,7 +122,40 @@ function PriceHistory({ product }: { product: Product }) {
   );
 }
 
-/** Hộp xem một mã vải cùng bảng màu; người có quyền sửa Bảng thông tin vải thì sửa ngay tại đây. */
+/** Số ô ảnh trên một hàng trong hộp chi tiết (hộp hẹp hơn hộp ở mục Tồn kho). */
+const PHOTO_GRID = "sm:grid-cols-6";
+
+/**
+ * Ảnh chi tiết của một mã vải, cùng bộ ảnh với mục Tồn kho. Bấm vào ảnh để xem lớn. Có `edit` thì
+ * thêm, xoá được ngay tại đây, và lưu luôn chứ không chờ nút Lưu của hộp.
+ */
+function Photos({ product: p, edit }: { product: Product; edit?: boolean }) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className={edit ? "text-sm font-medium" : "font-semibold"}>
+        Ảnh chi tiết ({p.photos.length})
+      </h3>
+      {p.photos.length === 0 && !edit ? (
+        <p className="text-muted-foreground">Vải này chưa có ảnh chi tiết.</p>
+      ) : (
+        <PhotoGallery
+          className={PHOTO_GRID}
+          title={`${p.code} · ${p.fabric}`}
+          photos={p.photos}
+          onAdd={edit ? (d, ids) => addProductPhotos(d, p.id, ids) : undefined}
+          onRemove={edit ? (d, id) => removeProductPhoto(d, p.id, id) : undefined}
+        />
+      )}
+      {edit && (
+        <p className="text-sm text-muted-foreground">
+          Ảnh lưu ngay khi thêm hoặc xoá, không cần bấm Lưu.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Hộp xem một mã vải cùng ảnh chi tiết và bảng màu; người có quyền sửa Bảng thông tin vải thì sửa ngay tại đây. */
 export function FabricDialog({
   target,
   canEdit,
@@ -190,6 +225,7 @@ function FabricCard({ product: p }: { product: Product }) {
           ))}
         </dl>
         {p.note && <p className="rounded-lg bg-muted px-3 py-2 whitespace-pre-line">{p.note}</p>}
+        <Photos product={p} />
         <section>
           <h3 className="mb-2 font-semibold">Bảng màu ({p.colors.length})</h3>
           {p.colors.length === 0 ? (
@@ -232,6 +268,8 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
   );
   const [editing, setEditing] = useState<ColorEditTarget | null>(null);
   const [removing, setRemoving] = useState(false);
+  // Ảnh chọn lúc thêm vải mới: vải chưa có trong bảng nên giữ tạm, bấm Thêm vải mới lưu.
+  const [drafts, setDrafts] = useState<File[]>([]);
   const set = (patch: Partial<FabricInput>) => setForm((f) => ({ ...f, ...patch }));
   const usage = useUsageText(product);
   const use = product ? fabricUsage(data, product) : null;
@@ -251,6 +289,7 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
     const saved = attempt((d) => saveFabric(d, product?.id ?? null, form, author));
     if (!saved) return;
     toast(product ? `Đã lưu ${saved.code}.` : `Đã thêm ${saved.code} vào bảng.`);
+    if (drafts.length) void addPhotos(drafts, (d, ids) => addProductPhotos(d, saved.id, ids));
     close();
   };
 
@@ -363,6 +402,16 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
               />
             )}
           </Field>
+
+          {product ? (
+            <Photos product={product} edit />
+          ) : (
+            <section className="flex flex-col gap-2">
+              <h3 className="text-sm font-medium">Ảnh chi tiết ({drafts.length})</h3>
+              <PhotoDrafts className={PHOTO_GRID} files={drafts} onChange={setDrafts} />
+              <p className="text-sm text-muted-foreground">Ảnh được lưu khi bấm Thêm vải.</p>
+            </section>
+          )}
 
           <section className="flex flex-col gap-2">
             <h3 className="text-sm font-medium">Bảng màu của vải ({form.colors.length})</h3>

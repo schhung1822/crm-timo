@@ -143,12 +143,6 @@ export function isEmptyHtml(html: string) {
   return !doc.body.textContent?.trim() && !doc.body.querySelector("table,hr");
 }
 
-/** Trang HTML đầy đủ của một tài liệu, để tải về (Word mở được) hoặc gửi đi. */
-export function htmlPage(title: string, body: string) {
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;font-size:12pt;line-height:1.5;max-width:720px;margin:24px auto;padding:0 16px}h1{font-size:18pt}h2{font-size:14pt}h3{font-size:12pt}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:4px 8px;text-align:left;vertical-align:top}th{background:#eee}blockquote{border-left:3px solid #999;margin-left:0;padding-left:12px;color:#444}</style></head><body><h1>${esc(title)}</h1>${sanitizeHtml(body)}</body></html>`;
-}
-
 /** Hiện nội dung tài liệu (đã lọc). */
 export function RichText({ html, className }: { html: string; className?: string }) {
   const clean = useMemo(() => sanitizeHtml(html), [html]);

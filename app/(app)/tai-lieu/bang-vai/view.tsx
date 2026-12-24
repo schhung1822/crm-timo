@@ -1,10 +1,11 @@
 "use client";
 
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { cn } from "cn";
 import { PlusIcon } from "lucide-react";
 import { useCanEdit } from "@/components/app/access";
 import { Empty, goldButton, PageTitle, SearchInput, Swatch } from "@/components/app/bits";
+import { PdfDownload, PdfNotice, PdfShare, usePdfFile } from "@/components/app/pdf-actions";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fabricUsage } from "@/lib/fabrics";
@@ -41,10 +42,29 @@ export function FabricsView() {
     matches(query, p.code, p.fabric, p.composition, p.note, ...p.colors.map((c) => c.name)),
   );
 
+  // Tải về và gửi đi là tệp PDF của cả bảng (không theo ô tìm kiếm), dựng sẵn và dựng lại khi bảng đổi.
+  // Ảnh chi tiết không nằm trong tệp, nên thêm hay xoá ảnh thì không dựng lại.
+  const pdfKey = useMemo(
+    () =>
+      JSON.stringify([
+        data.products.map((p) => ({ ...p, photos: undefined })),
+        data.palette,
+        data.settings,
+      ]),
+    [data.products, data.palette, data.settings],
+  );
+  const pdf = usePdfFile("Bảng thông tin vải.pdf", rows.length ? pdfKey : null, (make) =>
+    make.fabrics(data),
+  );
+
   return (
     <>
       <PageTitle title="Bảng thông tin vải" />
-      <Crumbs title="Bảng thông tin vải" />
+      <Crumbs title="Bảng thông tin vải">
+        <PdfDownload pdf={pdf} off={!rows.length} />
+        <PdfShare pdf={pdf} />
+      </Crumbs>
+      <PdfNotice pdf={pdf} className="mb-4" />
 
       <Tabs value={tab} onValueChange={(next) => setTab(next as string)} className="gap-4">
         <TabsList className="w-full group-data-horizontal/tabs:h-10 sm:w-fit sm:self-start">
