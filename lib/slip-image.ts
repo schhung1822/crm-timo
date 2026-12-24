@@ -3,7 +3,7 @@
 /** Vẽ phiếu và bảng công nợ thành ảnh PNG để gửi cho khách qua Zalo. */
 import mark from "@/public/img/logo/timo-mark-red.png";
 import { date, fold, kgNum, longDate, money, num, today } from "./format";
-import { orderLineTotal, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "./orders";
+import { orderLineTotal, orderQr, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "./orders";
 import { qrMatrix } from "./qr";
 import { bankOf, plainText, vietQrPayload } from "./vietqr";
 import {
@@ -312,7 +312,7 @@ function redSummary(p: Painter, y: number, rows: [label: string, value: string, 
 }
 
 /** Mã QR chuyển khoản vào tài khoản của cơ sở; chưa khai báo tài khoản thì không vẽ. */
-function payQr(p: Painter, data: Data, y: number, amount: number, text: string) {
+function payQr(p: Painter, data: Data, y: number, amount: number, text: string, label = "Số tiền") {
   const { bankBin, bankAccount, bankHolder } = data.settings;
   if (!bankBin || !bankAccount) return y;
   const note = plainText(text).slice(0, 25);
@@ -334,7 +334,7 @@ function payQr(p: Painter, data: Data, y: number, amount: number, text: string) 
   ty += p.wrap("Quét mã để chuyển khoản", tx, ty, tw, { size: 14, bold: true });
   ty += p.wrap(`${bankOf(bankBin)?.name ?? `Ngân hàng ${bankBin}`}, STK ${bankAccount}`, tx, ty, tw, { size: 13 });
   if (bankHolder) ty += p.wrap(bankHolder.toUpperCase(), tx, ty, tw, { size: 13 });
-  if (amount > 0) ty += p.wrap(`Số tiền: ${money(amount)}`, tx, ty, tw, { size: 13, bold: true });
+  if (amount > 0) ty += p.wrap(`${label}: ${money(amount)}`, tx, ty, tw, { size: 13, bold: true });
   p.wrap(`Nội dung: ${note}`, tx, ty, tw, { size: 12, color: MUTED });
   return y + box + 16 + 14;
 }
@@ -528,7 +528,8 @@ export async function orderSlipImage(data: Data, order: Order, seller: string | 
   });
 
   if (order.note) y += p.wrap(`Ghi chú: ${order.note}`, PAD, y, FULL, { size: 14 }) + 8;
-  // Số tiền trên mã QR: tiền cọc, không cọc thì tổng tiền nếu đã tính được.
-  y = payQr(p, data, y, order.deposit > 0 ? order.deposit : (sum ?? 0), `${order.no} ${order.customer}`);
+  // Số tiền trên mã QR: đã có thành tiền thì là số còn lại sau khi trừ cọc, chưa có thì là tiền cọc.
+  const qr = orderQr(order);
+  if (qr) y = payQr(p, data, y, qr.amount, `${order.no} ${order.customer}`, qr.label);
   return p.finish(signatures(p, y, ["Người nhận hàng", "Người bán hàng"], seller ?? undefined));
 }

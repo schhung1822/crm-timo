@@ -5,8 +5,10 @@ import {
   normalizePhone,
   parseGroupUrl,
   safeFacebookUrl,
+  type LeadQuota,
   type LeadRun,
   type LeadSettings,
+  type QuotaResult,
   type LeadSource,
 } from "../leads";
 import { HttpError, pool, toHttpError, transaction } from "./db";
@@ -495,6 +497,86 @@ export async function testAi(settings: Pick<LeadSettings, "model" | "criteria">)
       ? `AI phân loại đúng hai bài mẫu. Bài cần mua được tóm tắt: "${a.need || "không có tóm tắt"}".`
       : "AI có trả lời nhưng phân loại sai bài mẫu. Hãy thử model khác hoặc sửa phần mô tả mặt hàng.",
   };
+}
+
+// ---------------------------------------------------------------------------
+// Hạn mức còn lại
+// ---------------------------------------------------------------------------
+
+/** Đọc một địa chỉ JSON bằng khoá API. Lệnh xem hạn mức nên chờ ngắn, để trang Cài đặt không bị treo. */
+async function readQuota(service: string, url: string, key: string) {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (e) {
+    throw new HttpError(502, `Không nối được ${service} (${reason(e)}).`);
+  }
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  return { status: res.status, body };
+}
+
+const amount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+async function apifyQuota(token: string) {
+  const { status, body } = await readQuota("Apify", `${apifyBase()}/v2/users/me/limits`, token);
+  if (status === 401) throw apifyError(401);
+  if (status === 403)
+    throw new HttpError(
+      502,
+      "Khoá Apify này bị giới hạn quyền nên không xem được hạn mức. Xem trong trang Billing của Apify, hoặc tạo khoá không giới hạn quyền.",
+    );
+  if (status >= 400) throw apifyError(status);
+  const data = body?.data as
+    | {
+        limits?: { maxMonthlyUsageUsd?: unknown };
+        current?: { monthlyUsageUsd?: unknown };
+        monthlyUsageCycle?: { endAt?: unknown };
+      }
+    | undefined;
+  const limitUsd = amount(data?.limits?.maxMonthlyUsageUsd);
+  const usedUsd = amount(data?.current?.monthlyUsageUsd);
+  if (limitUsd === null || usedUsd === null)
+    throw new HttpError(502, "Apify trả về dữ liệu hạn mức không đọc được.");
+  return { usedUsd, limitUsd, resetAt: text(data?.monthlyUsageCycle?.endAt) || null };
+}
+
+async function kieQuota(key: string) {
+  const { status, body } = await readQuota("kie.ai", `${kieBase()}/api/v1/chat/credit`, key);
+  // kie.ai báo lỗi bằng { code, msg } trong khi mã HTTP vẫn là 200.
+  const code = amount(body?.code) ?? status;
+  if (code === 401) throw new HttpError(502, "KIE_API_KEY không đúng hoặc đã bị thu hồi.");
+  if (code !== 200) {
+    const detail = text(body?.msg);
+    throw new HttpError(
+      502,
+      `kie.ai báo lỗi ${code}${detail ? `: ${detail.slice(0, 200)}` : ""}.`,
+    );
+  }
+  const credits = amount(body?.data);
+  if (credits === null) throw new HttpError(502, "kie.ai trả về số credit không đọc được.");
+  return { credits };
+}
+
+async function settle<T>(key: string, read: (key: string) => Promise<T>) {
+  if (!key) return null;
+  try {
+    return { ok: true, ...(await read(key)) } as QuotaResult<T>;
+  } catch (e) {
+    return { ok: false, error: messageOf(e) } as QuotaResult<T>;
+  }
+}
+
+/** Hạn mức của Apify và kie.ai, hỏi song song; bên nào lỗi thì chỉ bên đó báo lỗi. */
+export async function leadQuota(): Promise<LeadQuota> {
+  const [apify, kie] = await Promise.all([
+    settle(env("APIFY_TOKEN"), apifyQuota),
+    settle(env("KIE_API_KEY"), kieQuota),
+  ]);
+  return { apify, kie, checkedAt: new Date().toISOString() };
 }
 
 // ---------------------------------------------------------------------------

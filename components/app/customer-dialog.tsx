@@ -10,7 +10,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BrandIcon } from "@/components/app/brand-icon";
 import { deleteCustomer } from "@/lib/actions";
 import { date, kgNum, money, num } from "@/lib/format";
-import { orderLineText, ordersOf, orderTotal, stageLabel } from "@/lib/orders";
+import { StageBadge } from "@/components/app/stage";
+import { orderLineText, ordersOf, orderTotal } from "@/lib/orders";
 import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
 import { shareFile, ZALO } from "@/lib/share";
 import { debtImage } from "@/lib/slip-image";
@@ -214,15 +215,8 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                             )}
                           </span>
                           <span className="shrink-0 text-right whitespace-nowrap">
-                            <span
-                              className={cn(
-                                "font-medium",
-                                o.stage === "done" && "font-normal text-muted-foreground",
-                              )}
-                            >
-                              {stageLabel(o.stage)}
-                            </span>
-                            <span className="block text-muted-foreground">
+                            <StageBadge stage={o.stage} />
+                            <span className="mt-1 block text-muted-foreground">
                               {total === null ? "Chưa đủ số tính tiền" : money(total)}
                             </span>
                           </span>

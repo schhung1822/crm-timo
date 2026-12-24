@@ -94,6 +94,20 @@ export type LeadPage = {
   scan: ScanState;
 };
 
+/** Kết quả hỏi hạn mức một dịch vụ; `null` ở `LeadQuota` nghĩa là chưa điền khoá. */
+export type QuotaResult<T> = ({ ok: true } & T) | { ok: false; error: string };
+
+export type LeadQuota = {
+  /** Mức đã dùng và trần sử dụng của chu kỳ tháng trên Apify, tính bằng USD */
+  apify: QuotaResult<{ usedUsd: number; limitUsd: number; resetAt: string | null }> | null;
+  /** Số credit còn lại trên kie.ai */
+  kie: QuotaResult<{ credits: number }> | null;
+  checkedAt: string;
+};
+
+/** Giá quy đổi kie.ai công bố (xấp xỉ, nạp gói lớn thì được tặng thêm). */
+export const KIE_USD_PER_CREDIT = 0.005;
+
 export type LeadConfig = {
   settings: LeadSettings;
   sources: LeadSource[];

@@ -1,8 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { CircleCheckIcon, LoaderCircleIcon, PlugZapIcon, TriangleAlertIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  CircleCheckIcon,
+  LoaderCircleIcon,
+  PlugZapIcon,
+  RefreshCwIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { Field, goldButton, Picker, TextInput } from "@/components/app/bits";
+import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,9 +17,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { asJson, call } from "@/lib/api";
 import {
   APIFY_PRICE,
+  KIE_USD_PER_CREDIT,
   scanSlots,
   settingsProblem,
   type LeadConfig,
+  type LeadQuota,
   type LeadSettings,
 } from "@/lib/leads";
 import { messageOf } from "@/lib/session";
@@ -39,6 +48,118 @@ const usd = (n: number) => n.toLocaleString("vi-VN", { maximumFractionDigits: 2 
 
 type Check = { ok: boolean; detail: string } | null;
 
+/** Dưới ngần này credit kie.ai thì nhắc nạp thêm. */
+const LOW_CREDITS = 100;
+const DAY_MS = 86_400_000;
+
+const resetDay = (iso: string) =>
+  // Mốc kết thúc chu kỳ là cuối ngày theo giờ quốc tế; cộng 1 mili giây ra đúng lúc hạn mức làm mới.
+  new Date(Date.parse(iso) + 1).toLocaleDateString("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+  });
+
+function Warning({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="flex items-start gap-1.5 font-medium text-warning">
+      <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+      {children}
+    </p>
+  );
+}
+
+function QuotaError({ error }: { error: string }) {
+  return (
+    <p className="flex items-start gap-1.5 text-destructive">
+      <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+      {error}
+    </p>
+  );
+}
+
+/** Đã dùng bao nhiêu trên trần tháng của Apify, và với lịch quét đang lưu thì còn chạy được bao lâu. */
+function ApifyUsage({
+  quota,
+  dailyUsd,
+}: {
+  quota: NonNullable<LeadQuota["apify"]>;
+  /** Mức tốn nhiều nhất một ngày theo lịch đã lưu; 0 nếu đang tắt hoặc chưa có nhóm */
+  dailyUsd: number;
+}) {
+  const [now] = useState(() => Date.now());
+  if (!quota.ok) return <QuotaError error={quota.error} />;
+  const { usedUsd, limitUsd, resetAt } = quota;
+  const left = Math.max(0, limitUsd - usedUsd);
+  const share = limitUsd > 0 ? Math.min(1, usedUsd / limitUsd) : 1;
+  const days = dailyUsd > 0 ? Math.floor(left / dailyUsd) : null;
+  const untilReset = resetAt ? Math.ceil((Date.parse(resetAt) - now) / DAY_MS) : null;
+  const enough = days !== null && untilReset !== null && days >= untilReset;
+  const low = left <= limitUsd * 0.2 || (days !== null && !enough && days < 3);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p>
+        Còn <span className="font-semibold">{usd(left)} USD</span>
+        <span className="text-muted-foreground">
+          {" "}
+          (đã dùng {usd(usedUsd)} / {usd(limitUsd)} USD
+          {resetAt ? `, làm mới ngày ${resetDay(resetAt)}` : ""})
+        </span>
+      </p>
+      <div
+        role="progressbar"
+        aria-label="Phần hạn mức Apify đã dùng"
+        aria-valuenow={Math.round(share * 100)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="h-2 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className={cn("h-full rounded-full", low ? "bg-warning" : "bg-primary")}
+          style={{ width: `${share * 100}%` }}
+        />
+      </div>
+      {left <= 0 ? (
+        <Warning>Đã hết hạn mức tháng này, lượt quét sẽ báo lỗi cho tới ngày làm mới.</Warning>
+      ) : (
+        <>
+          {low && <Warning>Sắp hết hạn mức tháng này.</Warning>}
+          {days !== null && (
+            <p className="text-muted-foreground">
+              {enough
+                ? "Theo lịch quét đã lưu, phần còn lại đủ dùng đến ngày làm mới."
+                : days === 0
+                  ? "Theo lịch quét đã lưu, nếu nhóm nào cũng đủ bài mới thì phần còn lại không đủ cho trọn một ngày."
+                  : `Theo lịch quét đã lưu, nếu nhóm nào cũng đủ bài mới thì còn chạy được ít nhất khoảng ${days} ngày.`}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function KieBalance({ quota }: { quota: NonNullable<LeadQuota["kie"]> }) {
+  if (!quota.ok) return <QuotaError error={quota.error} />;
+  const { credits } = quota;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p>
+        Còn <span className="font-semibold">{usd(credits)} credit</span>
+        <span className="text-muted-foreground">
+          {" "}
+          (khoảng {usd(Math.max(0, credits) * KIE_USD_PER_CREDIT)} USD)
+        </span>
+      </p>
+      {credits <= 0 ? (
+        <Warning>Đã hết credit, AI sẽ không phân loại được bài. Nạp thêm trên kie.ai.</Warning>
+      ) : (
+        credits < LOW_CREDITS && <Warning>Sắp hết credit, hãy nạp thêm trên kie.ai.</Warning>
+      )}
+    </div>
+  );
+}
+
 function KeyRow({
   label,
   env,
@@ -47,6 +168,7 @@ function KeyRow({
   check,
   busy,
   onTest,
+  children,
 }: {
   label: string;
   env: string;
@@ -55,6 +177,8 @@ function KeyRow({
   check: Check;
   busy: boolean;
   onTest: () => void;
+  /** Hạn mức còn lại */
+  children?: React.ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -88,6 +212,7 @@ function KeyRow({
         {busy ? <LoaderCircleIcon className="animate-spin" /> : <PlugZapIcon />}
         Thử kết nối
       </Button>
+      {present && children && <div className="basis-full">{children}</div>}
     </div>
   );
 }
@@ -113,6 +238,38 @@ export function ScanSettings({
   const dirty = JSON.stringify(form) !== JSON.stringify(config.settings);
   const slots = scanSlots(form);
   const activeGroups = config.sources.filter((s) => s.active).length;
+  // Hạn mức lấy mỗi lần mở tab, khi bấm Xem lại và sau mỗi lần thử kết nối (thử AI có tốn credit).
+  const [quota, setQuota] = useState<LeadQuota | null>(null);
+  const [quotaError, setQuotaError] = useState("");
+  const [quotaRound, setQuotaRound] = useState(1);
+  const [quotaDone, setQuotaDone] = useState(0);
+  const loadingQuota = quotaDone !== quotaRound;
+  useEffect(() => {
+    let alive = true;
+    call("/api/leads/quota")
+      .then((res) => res.json() as Promise<LeadQuota>)
+      .then((body) => {
+        if (!alive) return;
+        setQuota(body);
+        setQuotaError("");
+        setQuotaDone(quotaRound);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setQuotaError(messageOf(e));
+        setQuotaDone(quotaRound);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [quotaRound]);
+  // Ước tính theo lịch đang lưu chứ không theo ô đang chỉnh dở.
+  const saved = config.settings;
+  const dailyUsd =
+    saved.enabled && activeGroups > 0
+      ? scanSlots(saved).length *
+        (APIFY_PRICE.run + activeGroups * saved.postsPerGroup * APIFY_PRICE.post)
+      : 0;
 
   async function save() {
     if (busy || problem) return;
@@ -144,6 +301,7 @@ export function ScanSettings({
       setChecks((c) => ({ ...c, [target]: { ok: false, detail: messageOf(e) } }));
     } finally {
       setTesting(null);
+      setQuotaRound((n) => n + 1);
     }
   }
 
@@ -255,7 +413,9 @@ export function ScanSettings({
             check={checks.apify}
             busy={testing === "apify"}
             onTest={() => void test("apify")}
-          />
+          >
+            {quota?.apify && <ApifyUsage quota={quota.apify} dailyUsd={dailyUsd} />}
+          </KeyRow>
           <KeyRow
             label="AI trên kie.ai"
             env="KIE_API_KEY"
@@ -264,7 +424,29 @@ export function ScanSettings({
             check={checks.ai}
             busy={testing === "ai"}
             onTest={() => void test("ai")}
-          />
+          >
+            {quota?.kie && <KieBalance quota={quota.kie} />}
+          </KeyRow>
+          {(config.keys.apify || config.keys.kie) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3">
+              <p role="status" className="min-w-0 flex-1 basis-56 text-muted-foreground">
+                {loadingQuota
+                  ? "Đang xem hạn mức…"
+                  : quotaError
+                    ? `Chưa xem được hạn mức: ${quotaError}`
+                    : quota && `Hạn mức xem lúc ${clock(quota.checkedAt, Date.parse(quota.checkedAt))}.`}
+              </p>
+              <Button
+                variant="outline"
+                className="h-9 bg-card"
+                disabled={loadingQuota}
+                onClick={() => setQuotaRound((n) => n + 1)}
+              >
+                <RefreshCwIcon className={cn(loadingQuota && "animate-spin")} />
+                Xem lại
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 

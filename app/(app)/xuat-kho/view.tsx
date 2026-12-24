@@ -73,7 +73,8 @@ function toSlipLine(d: Data, line: Line, orderId: number | null): SlipLine {
   const p = d.products.find((x) => x.id === line.productId);
   return {
     productId: line.productId,
-    label: p ? `${p.code} ${p.fabric}` : "Mã hàng đã xoá",
+    // Mã chưa có tên vải trong Bảng thông tin vải thì phiếu chỉ ghi mã.
+    label: p ? [p.code, p.fabric].filter(Boolean).join(" ") : "Mã hàng đã xoá",
     color: line.color,
     price: line.price,
     core: line.core,
@@ -151,7 +152,7 @@ export function SlipView() {
   const save = () => {
     const made = attempt((d) =>
       orderId === null
-        ? { slip: createSlip(d, input()), done: false }
+        ? { slip: createSlip(d, input()), done: false, awaiting: false }
         : createOrderSlip(d, orderId, input()),
     );
     if (!made) return;
@@ -159,7 +160,9 @@ export function SlipView() {
     toast(
       made.done
         ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chuyển sang Hoàn thành.`
-        : `Đã tạo phiếu ${slip.no}.`,
+        : made.awaiting
+          ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chờ khách thanh toán: đính ảnh thanh toán ở đơn để hoàn thành.`
+          : `Đã tạo phiếu ${slip.no}.`,
     );
     setLines([]);
     setCustomerId(null);

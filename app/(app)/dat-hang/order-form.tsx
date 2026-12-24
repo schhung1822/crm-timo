@@ -18,14 +18,15 @@ import {
   lastSale,
   orderTotal,
   PHONE_DIGITS,
-  STAGES,
   updateOrder,
+  paymentProofs,
 } from "@/lib/orders";
 import { balanceOf, METHOD_LABEL, stockOf } from "@/lib/queries";
 import { staffOptions, useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Order, Receipt, Stage } from "@/lib/types";
+import { StagePicker } from "@/components/app/stage";
 import { LabelPicker } from "./labels";
 import { blankGroup, FABRIC_PRICE, type Group, groupsOf, linesOf } from "./lines";
 import { ProductGroupCard } from "./product-group";
@@ -162,9 +163,16 @@ function OrderForm({
   const setGroup = (key: number, patch: Partial<Group>) =>
     setForm((f) => ({ ...f, groups: f.groups.map((g) => (g.key === key ? { ...g, ...patch } : g)) }));
 
-  /** Điền giá lần trước của khách cho một mã, trừ khi người dùng đã tự gõ giá. */
+  /**
+   * Điền giá bán cho một mã theo Bảng thông tin vải, trừ khi người dùng đã tự chỉnh giá (bán giá riêng
+   * cho khách quen). Bảng chưa có giá cho mã đó thì lấy giá lần trước của chính khách này.
+   */
   const fill = (g: Group, customerId: number | undefined): Group => {
     if (g.price && !g.auto) return g;
+    // Giá bảng chỉ dùng được khi cùng cách tính tiền: đặt theo ký thì giá đ/kg, theo mét thì giá đ/m.
+    const listed = findProduct(data, g.product);
+    if (listed?.price && (g.unit === "roll" || g.unit === listed.per))
+      return { ...g, price: listed.price, per: listed.per, auto: true, from: FABRIC_PRICE };
     const sale =
       customerId === undefined
         ? null
@@ -175,10 +183,6 @@ function OrderForm({
             order?.id ?? null,
           );
     if (sale) return { ...g, price: sale.price, per: sale.per, auto: true, from: sale.no };
-    // Khách chưa mua mã này: lấy giá tham khảo trong Bảng thông tin vải, nếu cùng cách tính tiền.
-    const listed = findProduct(data, g.product);
-    if (listed?.price && (g.unit === "roll" || g.unit === listed.per))
-      return { ...g, price: listed.price, per: listed.per, auto: true, from: FABRIC_PRICE };
     return g.from ? { ...g, price: 0, from: null } : g;
   };
   const refill = (key: number, patch: Partial<Group>) =>
@@ -245,6 +249,8 @@ function OrderForm({
   const nc = form.newCustomer;
   // Khách "mới" thật ra đã có: báo ngay để chọn lại, khỏi tạo hai hồ sơ cho một người.
   const sameCustomer = nc && findDuplicate(data.customers, nc.name, nc.phone, PHONE_DIGITS);
+  // Đơn đang sửa đã hoàn thành hoặc đã có ảnh thanh toán thì mới chọn được Hoàn thành ngay trong form.
+  const canFinish = !!order && (order.stage === "done" || paymentProofs(order).length > 0);
 
   const submit = () => {
     const party = form.newCustomer ?? (form.customerId !== null ? { id: form.customerId } : null);
@@ -387,7 +393,8 @@ function OrderForm({
           <fieldset className="flex min-w-0 flex-col gap-3">
             <legend className="mb-1.5 text-sm font-medium">Hàng đặt</legend>
             <p className="-mt-2 text-muted-foreground">
-              Chọn mã từng có trong kho, rồi chọn màu và số cây. Bộ phận đặt hàng sẽ đối soát và đặt nhà cung cấp.
+              Chọn mã vải, rồi chọn màu và số cây. Tên vải và giá bán lấy theo Bảng thông tin vải,
+              giá vẫn sửa được cho từng khách. Bộ phận đặt hàng sẽ đối soát và đặt nhà cung cấp.
             </p>
             {form.groups.map((g, i) => (
               <ProductGroupCard
@@ -435,13 +442,20 @@ function OrderForm({
                 )}
               </Field>
             )}
-            <Field label="Trạng thái">
+            <Field
+              label="Trạng thái"
+              hint={
+                canFinish
+                  ? undefined
+                  : "Muốn Hoàn thành đơn, đổi trạng thái ở chi tiết đơn để đính ảnh khách thanh toán."
+              }
+            >
               {(id) => (
-                <Picker
+                <StagePicker
                   id={id}
                   value={form.stage}
-                  options={STAGES.map((s) => ({ value: s.id, label: s.label }))}
                   onChange={(stage) => set({ stage })}
+                  hideDone={!canFinish}
                 />
               )}
             </Field>

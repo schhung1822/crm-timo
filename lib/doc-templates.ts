@@ -84,7 +84,7 @@ export const DOC_TEMPLATES: DocTemplate[] = [
       "<h2>Bước 4. Chốt đơn</h2>",
       "<ol>",
       "<li>Nhắc lại với khách: mã vải, màu, số lượng, đơn giá, tiền cọc, ngày giao dự kiến.</li>",
-      "<li>Vào <strong>Đặt hàng → Thêm đơn</strong>, chọn khách, chọn vải và màu trong bảng, nhập số lượng và giá.</li>",
+      "<li>Vào <strong>Đặt hàng → Thêm đơn</strong>, chọn khách, chọn vải và màu trong bảng, nhập số lượng. Giá bán tự lấy theo Bảng thông tin vải, bán giá khác cho khách quen thì sửa ở ô giá.</li>",
       "<li>Thu cọc (nếu có) và ghi vào đơn. Gửi khách phiếu đặt hàng qua Zalo để xác nhận.</li>",
       "</ol>",
       "<h2>Bước 5. Theo dõi sau khi chốt</h2>",

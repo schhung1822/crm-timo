@@ -1,6 +1,7 @@
 import { createReceipt, createReturn, createSlip, importRolls, saveCustomer } from "./actions";
 import { saveColor } from "./colors";
 import { addSampleDocs } from "./docs";
+import { blankFabric, saveFabric } from "./fabrics";
 import { toISODate } from "./format";
 import {
   createOrder,
@@ -66,7 +67,41 @@ export function seedPalette(d: Data) {
   for (const [name, hex] of Object.entries(COLORS)) saveColor(d, null, { name, hex });
 }
 
+/**
+ * Vải xưởng nhận đặt mà kho chưa từng nhập: ghi sẵn trong Bảng thông tin vải (tên, khổ, giá bán,
+ * bảng màu), nên lên đơn và nhập kho chỉ cần chọn mã, không phải gõ tên vải hay giá.
+ */
+const ON_ORDER: [
+  code: string,
+  fabric: string,
+  width: string,
+  price: number,
+  per: "kg" | "m",
+  days: number,
+  colors: string[],
+][] = [
+  ["DL-420", "Da lộn thun", "1m50", 92_000, "kg", 70, ["Đen tuyền", "Xám khói"]],
+  ["TL-165", "Thun lạnh dày", "1m65", 76_000, "kg", 55, ["Xanh chàm", "Đen tuyền"]],
+  ["LV-330", "Lưới vuông mắt nhỏ", "3m20", 28_000, "m", 48, ["Trắng tuyết", "Xanh cổ vịt"]],
+  ["LV-335", "Lưới vuông dày", "3m20", 43_500, "m", 48, ["Trắng sữa"]],
+  ["CS-225", "Cá sấu cotton", "1m75", 169_000, "kg", 25, ["Trắng tuyết", "Đen tuyền"]],
+  ["TB-200", "Thun bamboo dày", "1m70", 170_000, "kg", 18, ["Trắng sữa"]],
+  ["NB-310", "Nỉ bông", "1m80", 112_000, "kg", 15, ["Đen tuyền", "Trắng tuyết", "Xanh chàm"]],
+  ["CT-212", "Cotton 4 chiều dày", "1m70", 158_000, "kg", 12, ["Đỏ mận", "Hồng đào"]],
+];
+
+function addSampleFabrics(d: Data) {
+  const author = "Quản trị viên";
+  for (const [code, fabric, width, price, per, days, colors] of ON_ORDER) {
+    if (d.products.some((p) => p.code === code)) continue;
+    const p = saveFabric(d, null, { ...blankFabric(), code, fabric, width, price, per, colors }, author);
+    // Giá có từ trước ngày lên các đơn mẫu, 9 giờ sáng giờ Việt Nam.
+    p.prices = [{ at: `${ago(days)}T02:00:00.000Z`, price, per, author }];
+  }
+}
+
 export function addSampleOrders(d: Data) {
+  addSampleFabrics(d);
   const label = (name: string) => d.labels.filter((l) => l.name === name).map((l) => l.id);
   const line = (
     product: string,
@@ -132,19 +167,17 @@ export function addSampleOrders(d: Data) {
       staffId: null,
     });
     for (const x of STAGES.slice(1, STAGES.findIndex((x) => x.id === s.stage) + 1))
-      moveOrder(d, o.id, x.id);
+      moveOrder(d, o.id, x.id, { trusted: true });
     made.push(o);
     return o;
   };
   /** Hàng của đơn về kho; mỗi dòng của đơn một danh sách số ký. */
-  const arrive = (o: Order, days: number, fabric: string, width: string, kgs: number[][]) =>
+  const arrive = (o: Order, days: number, kgs: number[][]) =>
     receiveOrder(d, o.id, {
       date: ago(days),
       move: false,
       lines: kgs.map((list, i) => ({
         line: i,
-        fabric,
-        width,
         color: o.lines[i].color,
         hex: "#8c9490",
         lot: `D${o.no.slice(-2)}${i + 1}`,
@@ -163,6 +196,59 @@ export function addSampleOrders(d: Data) {
     });
   const told = label("Đã báo đơn");
 
+  /** Chốt tỷ giá, chi phí khác và rải thời điểm trong nhật ký của một đơn mẫu. */
+  const settle = (o: Order) => {
+    if (o.lines.some((l) => l.costCny > 0)) {
+      // Đơn đã về hoặc xong thì tỷ giá là số thực trả; đơn trước đó còn tạm tính. Vài đơn lệch tỷ giá mặc định.
+      const fx = d.settings.fxRate + (o.stage !== "new" && o.id % 3 === 0 ? 50 : 0);
+      o.fxRate = o.stage === "new" ? 0 : fx;
+      o.fxFinal = o.stage === "arrived" || o.stage === "done";
+      for (const l of o.lines) if (l.costCny > 0) l.cost = Math.round(l.costCny * fx);
+      // Phí vận chuyển và thuế khoảng 3% tiền vải, làm tròn nghìn.
+      const cost = orderCost(o);
+      o.otherCost = o.stage === "new" || !cost ? 0 : Math.round((cost * 0.03) / 1000) * 1000;
+    }
+    // Rải thời điểm trong nhật ký để không trùng nhau; đơn cũ thì đi hết các bước trong ba tuần.
+    const start = new Date(`${o.date}T08:30:00`).getTime();
+    const end = Math.min(Date.now(), start + 21 * 86_400_000);
+    const step = (end - start) / (o.log.length + 1);
+    o.log.forEach((x, i) => (x.at = new Date(start + i * step).toISOString()));
+  };
+
+  // Đơn các tháng trước, đã xong và đã trả đủ nhà cung cấp: để báo cáo doanh số, lợi nhuận có số liệu nhiều tháng.
+  const past: [
+    days: number,
+    customer: string,
+    product: string,
+    color: string,
+    kg: number,
+    price: number,
+    cost: number,
+    from: string,
+  ][] = [
+    [128, "Cơ sở cô Thu", "CT-210", "Trắng sữa", 320, 128_000, 90_000, knit],
+    [112, "May gia công Sáu Lành", "ML-150", "Trắng tuyết", 400, 71_000, 50_000, knit],
+    [97, "Đồng phục An Khê", "TL-160", "Xám khói", 450, 78_000, 55_000, knit],
+    [84, "Xưởng may Hoàng Lan", "CS-220", "Đen tuyền", 500, 95_000, 67_000, knit],
+    [73, "Tiệm áo Mộc Miên", "RB-240", "Nâu gụ", 180, 142_000, 101_000, knit],
+    [62, "Đồ bơi Biển Xanh", "LV-320", "Xanh da trời", 600, 69_000, 49_000, net],
+    [50, "Cơ sở cô Thu", "CT-210", "Đen tuyền", 520, 132_000, 93_000, knit],
+    [41, "May gia công Sáu Lành", "IL-180", "Vàng nghệ", 350, 96_000, 68_000, knit],
+    [33, "Đồng phục An Khê", "NB-300", "Xám khói", 300, 118_000, 84_000, fleece],
+  ];
+  for (const [days, customer, product, color, kg, price, cost, from] of past) {
+    const o = order({
+      customer,
+      days,
+      stage: "done",
+      lines: [line(product, color, kg, "kg", price, "kg", cost)],
+      labels: told,
+      supplier: from,
+    });
+    settle(o);
+    pay(o, days - 8, orderCost(o)!, "shop", "Trả đủ khi hàng về");
+  }
+
   // Đơn đi trọn đường: đặt nhà cung cấp, hàng về, xuất cho khách.
   const full = order({
     customer: "Cơ sở cô Thu",
@@ -173,7 +259,7 @@ export function addSampleOrders(d: Data) {
     labels: told,
     supplier: knit,
   });
-  arrive(full, 14, "", "", [[19.6, 19.9]]);
+  arrive(full, 14, [[19.6, 19.9]]);
   pay(full, 13, 3_792_000, "shop", "Trả đủ khi hàng về");
   createOrderSlip(d, full.id, {
     customerId: full.customerId,
@@ -190,6 +276,8 @@ export function addSampleOrders(d: Data) {
       };
     }),
   });
+
+  moveOrder(d, full.id, "done", { trusted: true });
 
   order({
     customer: "Xưởng may Hoàng Lan",
@@ -220,7 +308,7 @@ export function addSampleOrders(d: Data) {
     payer: "customer",
   });
   pay(suede, 8, 15_000_000, "customer", "Lấy tiền cọc của khách trả trước cho xưởng dệt");
-  arrive(suede, 2, "Da lộn thun", "1m50", [
+  arrive(suede, 2, [
     [25.2, 24.8, 25.5, 25.1, 24.6, 25.3],
     [24.9, 25.4, 25.0, 24.7],
   ]);
@@ -236,7 +324,7 @@ export function addSampleOrders(d: Data) {
     supplier: knit,
   });
   pay(cool, 6, 2_000_000, "shop", "Ứng trước để xưởng dệt giao hàng");
-  arrive(cool, 1, "Thun lạnh dày", "1m65", [[24.1, 23.8, 24.4]]);
+  arrive(cool, 1, [[24.1, 23.8, 24.4]]);
 
   order({
     customer: "Đồ bơi Biển Xanh",
@@ -309,22 +397,7 @@ export function addSampleOrders(d: Data) {
     supplier: net,
   });
 
-  // Rải thời điểm trong nhật ký để không trùng nhau.
-  for (const o of made) {
-    if (o.lines.some((l) => l.costCny > 0)) {
-      // Đơn đã về hoặc xong thì tỷ giá là số thực trả; đơn trước đó còn tạm tính. Vài đơn lệch tỷ giá mặc định.
-      const fx = d.settings.fxRate + (o.stage !== "new" && o.id % 3 === 0 ? 50 : 0);
-      o.fxRate = o.stage === "new" ? 0 : fx;
-      o.fxFinal = o.stage === "arrived" || o.stage === "done";
-      for (const l of o.lines) if (l.costCny > 0) l.cost = Math.round(l.costCny * fx);
-      // Phí vận chuyển và thuế khoảng 3% tiền vải, làm tròn nghìn.
-      const cost = orderCost(o);
-      o.otherCost = o.stage === "new" || !cost ? 0 : Math.round((cost * 0.03) / 1000) * 1000;
-    }
-    const start = new Date(`${o.date}T08:30:00`).getTime();
-    const step = (Date.now() - start) / (o.log.length + 1);
-    o.log.forEach((x, i) => (x.at = new Date(start + i * step).toISOString()));
-  }
+  for (const o of made) settle(o);
 }
 
 const COLORS: Record<string, string> = {
@@ -345,7 +418,7 @@ const COLORS: Record<string, string> = {
 };
 
 /** Dữ liệu mẫu hư cấu, dựng bằng chính các nghiệp vụ thật nên luôn khớp sổ. */
-/** Giá bán tham khảo kèm vài lần đổi giá, để Bảng thông tin vải có sẵn lịch sử giá. */
+/** Giá bán tham khảo kèm vài lần đổi giá và giá nhập tệ, để Bảng thông tin vải có sẵn số liệu. */
 function addSamplePrices(d: Data) {
   const steps: Record<string, [days: number, price: number][]> = {
     "CT-210": [[120, 128_000], [45, 132_000], [9, 135_000]],
@@ -370,9 +443,16 @@ function addSamplePrices(d: Data) {
     }));
     p.price = list.at(-1)![1];
   }
+  // Giá nhập tệ mẫu: khoảng hai phần ba giá bán, làm tròn nửa tệ.
+  for (const p of d.products)
+    if (p.price > 0) p.costCny = Math.round(((p.price * 0.66) / d.settings.fxRate) * 2) / 2;
 }
 
-export function sampleData(): Data {
+/**
+ * `sellers`: mã các tài khoản Bán hàng đang có. Truyền vào thì đơn mẫu được chia cho họ (người đầu nhiều
+ * đơn nhất) để bảng xếp hạng doanh số có số liệu; không truyền thì đơn mẫu chưa giao cho ai.
+ */
+export function sampleData(sellers: number[] = []): Data {
   const d = emptyData();
   d.sample = true;
   seedPalette(d);
@@ -577,5 +657,11 @@ export function sampleData(): Data {
   addSampleOrders(d);
   addSampleDocs(d);
   addSamplePrices(d);
+  // Chia lệch có chủ ý: 0, 0, 1, 0, 1, 2 rồi lặp lại, để doanh số từng người khác nhau.
+  const turns = [0, 0, 1, 0, 1, 2];
+  if (sellers.length)
+    d.orders.forEach((o, i) => {
+      o.staffId = sellers[turns[i % turns.length] % sellers.length];
+    });
   return d;
 }

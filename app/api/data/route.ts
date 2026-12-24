@@ -11,7 +11,7 @@ import { HttpError } from "@/lib/server/db";
 import { fail, json, readJson } from "@/lib/server/http";
 import { orderStaff, receiptOrders } from "@/lib/server/rules";
 import type { SessionUser } from "@/lib/account";
-import { forbiddenChange, rollChanges } from "@/lib/permissions";
+import { forbiddenChange, rollChanges, seesFabricCost } from "@/lib/permissions";
 import type { Collection, Commit } from "@/lib/sync";
 
 type Entity = { id: number; staffId?: unknown; orderId?: unknown };
@@ -125,7 +125,9 @@ export async function POST(req: Request) {
       const foreign = user.ownOrdersOnly ? await foreignOrderChange(user, commit) : null;
       if (foreign) throw new HttpError(403, foreign, { code: "forbidden" });
     }
-    return json({ rev: await commitBook(commit) });
+    return json({
+      rev: await commitBook(commit, { keepFabricCost: !seesFabricCost(user.role) }),
+    });
   } catch (e) {
     return fail(e);
   }

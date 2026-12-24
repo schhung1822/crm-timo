@@ -364,7 +364,7 @@ export function RichEditor({
         // Bấm nút không được lấy mất tiêu điểm, nếu không vùng đang bôi sẽ mất.
         onMouseDown={(e) => e.preventDefault()}
         // Thanh công cụ bám đầu màn hình khi tài liệu dài, nên khung ngoài không được cắt phần tràn.
-        className="sticky top-0 z-10 flex flex-wrap items-center gap-0.5 rounded-t-xl border-b bg-muted p-1.5"
+        className="sticky top-0 z-10 max-md:top-[calc(3.5rem+env(safe-area-inset-top))] flex flex-wrap items-center gap-0.5 rounded-t-xl border-b bg-muted p-1.5"
       >
         <Tool icon={Undo2Icon} label="Hoàn tác" onClick={() => run("undo")} />
         <Tool icon={Redo2Icon} label="Làm lại" onClick={() => run("redo")} />

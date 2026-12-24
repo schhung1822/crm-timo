@@ -78,6 +78,12 @@
 }
 
 @layer base {
+  /* Thanh đầu điện thoại dính trên cùng: cuộn tới ô nhập thì chừa chỗ cho nó. */
+  @media (width < 48rem) {
+    html {
+      scroll-padding-top: calc(3.5rem + env(safe-area-inset-top));
+    }
+  }
   * {
     border-color: var(--border);
   }

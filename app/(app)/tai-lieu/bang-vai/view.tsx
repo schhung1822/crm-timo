@@ -3,13 +3,14 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import { cn } from "cn";
 import { PlusIcon } from "lucide-react";
-import { useCanEdit } from "@/components/app/access";
+import { useCanEdit, useSeesFabricCost } from "@/components/app/access";
 import { Empty, goldButton, PageTitle, SearchInput, Swatch } from "@/components/app/bits";
 import { PdfDownload, PdfNotice, PdfShare, usePdfFile } from "@/components/app/pdf-actions";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fabricUsage } from "@/lib/fabrics";
 import { date, kg, matches, num, toISODate } from "@/lib/format";
+import { qtyNum } from "@/lib/orders";
 import { useData } from "@/lib/store";
 import { Crumbs } from "../crumbs";
 import { FabricDialog, type FabricTarget } from "./fabric-dialog";
@@ -17,7 +18,7 @@ import { PaletteTab } from "./palette";
 
 /** Số ô màu hiện trên mỗi dòng của bảng; còn lại gom thành "+n". */
 const SWATCHES = 12;
-const COLUMNS = "md:grid-cols-[7rem_minmax(0,1.3fr)_minmax(0,1fr)_7.5rem_minmax(0,1.2fr)]";
+const COLUMNS = "md:grid-cols-[7rem_minmax(0,1.3fr)_minmax(0,1fr)_8.5rem_minmax(0,1.2fr)]";
 
 let opened = 0;
 
@@ -28,6 +29,7 @@ let opened = 0;
 export function FabricsView() {
   const data = useData();
   const canEdit = useCanEdit()("colors");
+  const seesCost = useSeesFabricCost();
   // Đường dẫn kết thúc bằng #mau thì mở thẳng tab Bảng màu.
   const [tab, setTab] = useState(() => (location.hash === "#mau" ? "colors" : "fabrics"));
   const [query, setQuery] = useState("");
@@ -119,7 +121,7 @@ export function FabricsView() {
                 <span>Mã vải</span>
                 <span>Tên vải, thành phần</span>
                 <span>Khổ, định lượng</span>
-                <span>Giá bán</span>
+                <span>{seesCost ? "Giá bán, giá nhập" : "Giá bán"}</span>
                 <span>Bảng màu</span>
               </div>
               <ul className="divide-y">
@@ -135,7 +137,10 @@ export function FabricsView() {
                     >
                       <span className="font-semibold text-primary">{p.code}</span>
                       <span className="min-w-0">
-                        <span className="block font-medium">{p.fabric}</span>
+                        {/* Mã tự thêm lúc nhập kho thì chưa có tên, nhắc để bổ sung. */}
+                        <span className={cn("block font-medium", !p.fabric && "text-warning")}>
+                          {p.fabric || "Chưa có tên vải"}
+                        </span>
                         {p.composition && (
                           <span className="block text-sm text-muted-foreground">
                             {p.composition}
@@ -164,6 +169,12 @@ export function FabricsView() {
                           </>
                         ) : (
                           <span className="text-muted-foreground">Chưa có giá</span>
+                        )}
+                        {/* Giá nhập tệ: chỉ quản lý và kế toán thấy. */}
+                        {seesCost && p.costCny > 0 && (
+                          <span className="block text-xs text-muted-foreground">
+                            nhập ¥{qtyNum(p.costCny)}/{p.per}
+                          </span>
                         )}
                       </span>
                       <span className="flex min-w-0 flex-wrap items-center gap-1">

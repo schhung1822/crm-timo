@@ -234,6 +234,13 @@ export function firstAllowedHref(p: Permissions): string | null {
   return SECTIONS.find((s) => p[s.key] !== "none")?.href ?? null;
 }
 
+/**
+ * Giá nhập tệ của từng mã vải (Bảng thông tin vải) chỉ quản lý và kế toán được xem. Theo vai trò chứ
+ * không theo mức quyền của mục: thủ kho sửa được bảng vải nhưng vẫn không thấy giá nhập. Máy chủ
+ * không gửi số này cho vai trò khác (xem `loadBook`), nên ẩn ở giao diện không phải lớp chắn duy nhất.
+ */
+export const seesFabricCost = (role: Role) => role === "owner" || role === "accountant";
+
 // ---------------------------------------------------------------------------
 // Quyền ghi theo bảng
 // ---------------------------------------------------------------------------

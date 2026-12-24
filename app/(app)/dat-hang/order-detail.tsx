@@ -3,18 +3,27 @@
 import Link from "next/link";
 import { useState } from "react";
 import { cn } from "cn";
-import { ArrowRightIcon, CopyIcon, PackagePlusIcon, PencilIcon, TruckIcon } from "lucide-react";
-import { Confirm, Field, goldButton, Picker, TextInput } from "@/components/app/bits";
+import {
+  ArrowRightIcon,
+  CopyIcon,
+  Maximize2Icon,
+  PackagePlusIcon,
+  PencilIcon,
+  TruckIcon,
+} from "lucide-react";
+import { Confirm, Field, goldButton, TextInput } from "@/components/app/bits";
+import { StagePicker } from "@/components/app/stage";
 import { DocumentDialog } from "@/components/app/documents";
 import { useCanEdit, useHasEdit } from "@/components/app/access";
 import { PhotoGallery } from "@/components/app/photo-gallery";
 import { useOrderStaff } from "@/lib/staff";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogHeader, DialogTitle, usePhone } from "@/components/ui/dialog";
 import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
   addProof,
+  awaitingPayment,
   commentOrder,
   deleteOrder,
   heldRolls,
@@ -26,12 +35,12 @@ import {
   orderReady,
   orderTotal,
   PAYER_LABEL,
+  paymentProofs,
   proofPhotos,
   attachLogPhotos,
   qtyNum,
   removeLogPhoto,
   slipDraftOf,
-  STAGES,
   stageLabel,
   UNIT_LABEL,
 } from "@/lib/orders";
@@ -42,7 +51,7 @@ import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
-import { OrderSlip, SlipActions } from "./order-slip";
+import { OrderSlip, OrderSlipDialog, SlipActions, SlipThumb } from "./order-slip";
 import { SupplyDialog } from "./supply-dialog";
 
 function time(iso: string) {
@@ -79,6 +88,9 @@ export function OrderDetail({
   const edit = can("orders");
   const [slipId, setSlipId] = useState<number | null>(null);
   const [text, setText] = useState("");
+  // Điện thoại: phiếu thu gọn thành khung 16:9 ở đầu, bấm vào mới mở phiếu đầy đủ.
+  const phone = usePhone();
+  const [slipOpen, setSlipOpen] = useState(false);
   const next = nextStage(o.stage);
   const total = orderTotal(o);
   const eco = orderEconomics(data, o);
@@ -90,6 +102,9 @@ export function OrderDetail({
   // Kho có hàng cho đơn: cây đã về đang giữ, hoặc hàng bán tự do trùng mã và màu.
   const exportable = open && slipDraftOf(data, o).length > 0;
   const ready = held.length > 0 || (isWaiting(o) && orderReady(data, o));
+  // Đã xuất hết hàng đang giữ: việc còn lại là thu tiền, không nhắc xuất tiếp.
+  const unpaid = awaitingPayment(data, o);
+  const paid = paymentProofs(o);
   const supplier = data.suppliers.find((s) => s.id === o.supplierId);
   const payable = orderPayable(data, o);
   const customer = data.customers.find((c) => c.id === o.customerId);
@@ -117,23 +132,36 @@ export function OrderDetail({
 
       <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:gap-8">
         <div className="flex min-w-0 flex-col gap-3 md:sticky md:top-0">
-          <div className="overflow-hidden rounded-xl border">
-            <OrderSlip order={o} />
-          </div>
-          <SlipActions order={o} />
+          {phone ? (
+            <button
+              type="button"
+              aria-label={`Xem phiếu đặt hàng ${o.no} đầy đủ`}
+              onClick={() => setSlipOpen(true)}
+              className="relative block aspect-video w-full overflow-hidden rounded-xl border bg-white text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <SlipThumb order={o} className="w-full" />
+              <span className="absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-white via-white/85 to-transparent pt-12 pb-2.5">
+                <span className="flex items-center gap-1.5 rounded-full bg-foreground/85 px-3 py-1.5 text-xs font-medium text-background">
+                  <Maximize2Icon className="size-3.5" />
+                  Bấm để xem phiếu đầy đủ
+                </span>
+              </span>
+            </button>
+          ) : (
+            <>
+              <div className="overflow-hidden rounded-xl border">
+                <OrderSlip order={o} />
+              </div>
+              <SlipActions order={o} />
+            </>
+          )}
         </div>
 
         <div className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-3">
             <Field label="Trạng thái">
               {(id) => (
-                <Picker
-                  id={id}
-                  value={o.stage}
-                  options={STAGES.map((s) => ({ value: s.id, label: s.label }))}
-                  onChange={onMove}
-                  disabled={!edit}
-                />
+                <StagePicker id={id} value={o.stage} onChange={onMove} disabled={!edit} />
               )}
             </Field>
             {next && edit && (
@@ -164,6 +192,29 @@ export function OrderDetail({
             </section>
           )}
 
+          {(o.stage === "arrived" || o.stage === "done" || held.length > 0 || paid.length > 0) && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">Ảnh thanh toán của khách</h3>
+                <p className="text-muted-foreground">
+                  {o.stage === "done"
+                    ? paid.length
+                      ? "Ảnh xác minh khách đã thanh toán."
+                      : "Đơn hoàn thành từ trước khi có quy định này nên chưa có ảnh."
+                    : paid.length
+                      ? "Đã có ảnh, chuyển được sang Hoàn thành."
+                      : "Cần có ảnh chuyển khoản hoặc biên nhận thì đơn mới sang Hoàn thành được."}
+                </p>
+              </div>
+              <PhotoGallery
+                title={`${o.no}, ảnh thanh toán`}
+                photos={paid}
+                onAdd={edit ? (d, ids) => addProof(d, o.id, "done", ids) : undefined}
+                onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
+              />
+            </section>
+          )}
+
           <section className="flex flex-col gap-3 rounded-xl border p-3">
             <div>
               <h3 className="font-semibold">Hàng trong kho</h3>
@@ -174,7 +225,11 @@ export function OrderDetail({
                     ? slips.length
                       ? "Đơn đã giao xong."
                       : "Đơn đã hoàn thành, không có phiếu xuất kho nào gắn với đơn."
-                    : ready
+                    : unpaid
+                      ? paid.length
+                        ? "Đã xuất hàng cho khách và đã có ảnh thanh toán, chỉ còn chuyển đơn sang Hoàn thành."
+                        : "Đã xuất hàng cho khách, đơn đang chờ khách thanh toán."
+                      : ready
                       ? "Kho có sẵn đủ mã và màu của đơn này, xuất được ngay mà không cần đặt nhà cung cấp."
                       : exportable
                         ? "Kho có sẵn một phần hàng của đơn này."
@@ -205,8 +260,8 @@ export function OrderDetail({
                   <Link
                     href={`/xuat-kho?don=${o.id}`}
                     className={cn(
-                      buttonVariants({ variant: ready ? "default" : "outline" }),
-                      ready && goldButton,
+                      buttonVariants({ variant: ready && !unpaid ? "default" : "outline" }),
+                      ready && !unpaid && goldButton,
                       "h-10",
                     )}
                   >
@@ -444,8 +499,10 @@ export function OrderDetail({
                     {time(x.at)}
                   </time>
                   <span className="min-w-0 flex-1 wrap-break-word">
-                    {x.proof
-                      ? `Ảnh xác minh “${stageLabel(x.proof)}”`
+                    {x.proof === "done"
+                      ? "Ảnh khách thanh toán"
+                      : x.proof
+                        ? `Ảnh xác minh “${stageLabel(x.proof)}”`
                       : !x.stage
                         ? x.text
                         : i === o.log.length - 1
@@ -455,7 +512,7 @@ export function OrderDetail({
                     {!!x.photos?.length && (
                       <PhotoGallery
                         className="mt-1.5"
-                        title={`${o.no}, ${x.proof ? stageLabel(x.proof) : "ảnh đính kèm"}`}
+                        title={`${o.no}, ${x.proof === "done" ? "ảnh thanh toán" : x.proof ? stageLabel(x.proof) : "ảnh đính kèm"}`}
                         photos={x.photos}
                         onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
                       />
@@ -488,6 +545,7 @@ export function OrderDetail({
         doc={slipId === null ? null : { kind: "slip", id: slipId }}
         onClose={() => setSlipId(null)}
       />
+      <OrderSlipDialog order={slipOpen ? o : null} onClose={() => setSlipOpen(false)} />
       <SupplyDialog order={supplying ? o : null} onClose={() => setSupplying(false)} />
       {supplier && (
         <PaymentDialog open={paying} onOpenChange={setPaying} supplier={supplier} orderId={o.id} />

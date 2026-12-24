@@ -2,7 +2,7 @@
 
 import { useReadOnly } from "@/components/app/access";
 import { useSearchParams } from "next/navigation";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Field, goldButton, MoneyInput, PageTitle, Picker, TextInput } from "@/components/app/bits";
 import { useCanEdit } from "@/components/app/access";
@@ -39,28 +39,21 @@ const newLine = (): Line => ({
   weights: { kgs: [], pending: "" },
 });
 
-function Options({ id, values }: { id: string; values: string[] }) {
-  return (
-    <datalist id={id}>
-      {[...new Set(values)].filter(Boolean).map((v) => (
-        <option key={v} value={v} />
-      ))}
-    </datalist>
-  );
-}
+/** Mã kèm tên vải trong Bảng thông tin vải; mã chưa có tên thì chỉ hiện mã. */
+const fabricLabel = (p: { code: string; fabric: string }) =>
+  [p.code, p.fabric].filter(Boolean).join(" ");
 
 export function ImportView() {
   const data = useData();
   const [mode, setMode] = useState<"old" | "new">(data.products.length ? "old" : "new");
   const [productId, setProductId] = useState<number | null>(null);
-  const [fresh, setFresh] = useState({ code: "", fabric: "", width: "" });
+  // Mã chưa có trong Bảng thông tin vải: chỉ cần mã, tên vải và khổ bổ sung sau ở bảng.
+  const [code, setCode] = useState("");
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<Line[]>(() => [newLine()]);
   const canEditColors = useCanEdit()("colors");
   const [editing, setEditing] = useState<(ColorEditTarget & { line: number }) | null>(null);
-  const fabricList = useId();
-  const widthList = useId();
 
   // Mở từ nút "Nhập thêm mã này": chọn sẵn mã, kể cả khi trang đang được giữ lại.
   const asked = useSearchParams().get("ma");
@@ -75,7 +68,7 @@ export function ImportView() {
 
   const productName = (id: number) => {
     const p = data.products.find((x) => x.id === id);
-    return p && `${p.code} ${p.fabric}`;
+    return p && fabricLabel(p);
   };
   const kgs = lines.flatMap((l) => l.weights.kgs);
 
@@ -88,7 +81,7 @@ export function ImportView() {
       if (lines.some((l) => l.weights.pending.trim()))
         throw new Error("Còn số ký chưa đọc được, hãy sửa hoặc xoá đi.");
       return importRolls(d, {
-        product: mode === "old" ? { id: productId ?? -1 } : fresh,
+        product: mode === "old" ? { id: productId ?? -1 } : { code },
         date: day,
         note,
         lines: lines.map((l) => ({
@@ -104,7 +97,7 @@ export function ImportView() {
     toast(`Đã nhập ${doc.rolls} cây, ${kg(doc.kg)} (${doc.no}).`);
     setLines([newLine()]);
     setNote("");
-    setFresh({ code: "", fabric: "", width: "" });
+    setCode("");
     setMode("old");
     setProductId(doc.productId);
   };
@@ -138,42 +131,24 @@ export function ImportView() {
                           onChange={setProductId}
                           options={data.products.map((p) => ({
                             value: p.id,
-                            label: `${p.code} ${p.fabric}`,
+                            label: fabricLabel(p),
                           }))}
                         />
                       )}
                     </Field>
                   </TabsContent>
-                  <TabsContent value="new" className="grid gap-3 sm:grid-cols-3">
-                    <Field label="Mã hàng">
+                  <TabsContent value="new">
+                    <Field
+                      label="Mã hàng"
+                      hint="Chỉ cần mã. Nhập xong mã được thêm vào Bảng thông tin vải; tên vải, khổ và giá bán bổ sung sau ở đó."
+                    >
                       {(id) => (
                         <TextInput
                           id={id}
+                          className="sm:max-w-xs"
                           placeholder="CT-210"
-                          value={fresh.code}
-                          onChange={(e) => setFresh({ ...fresh, code: e.target.value })}
-                        />
-                      )}
-                    </Field>
-                    <Field label="Tên vải">
-                      {(id) => (
-                        <TextInput
-                          id={id}
-                          list={fabricList}
-                          placeholder="Cotton 4 chiều"
-                          value={fresh.fabric}
-                          onChange={(e) => setFresh({ ...fresh, fabric: e.target.value })}
-                        />
-                      )}
-                    </Field>
-                    <Field label="Khổ vải">
-                      {(id) => (
-                        <TextInput
-                          id={id}
-                          list={widthList}
-                          placeholder="1m70"
-                          value={fresh.width}
-                          onChange={(e) => setFresh({ ...fresh, width: e.target.value })}
+                          value={code}
+                          onChange={(e) => setCode(e.target.value)}
                         />
                       )}
                     </Field>
@@ -182,8 +157,6 @@ export function ImportView() {
               </CardContent>
             </Card>
 
-            <Options id={fabricList} values={data.products.map((p) => p.fabric)} />
-            <Options id={widthList} values={data.products.map((p) => p.width)} />
             <div className="grid items-start gap-4 2xl:grid-cols-2">
               {lines.map((l) => (
                 <Card key={l.key}>

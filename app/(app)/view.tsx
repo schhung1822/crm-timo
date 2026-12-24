@@ -35,7 +35,8 @@ import { CustomerDialog, useCustomerDialog } from "@/components/app/customer-dia
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { compactMoney, kg, money, num, sumKg, today } from "@/lib/format";
 import { phoneLabel, type LeadPage } from "@/lib/leads";
-import { stageLabel } from "@/lib/orders";
+import { StageBadge } from "@/components/app/stage";
+import type { Stage } from "@/lib/types";
 import {
   changePct,
   greeting,
@@ -47,12 +48,15 @@ import {
   stageSince,
   STUCK_DAYS,
   stuckOrders,
+  unpaidOrders,
   weekdayDate,
 } from "@/lib/overview";
 import { COST_PENDING_LABEL, costPending, monthEconomics } from "@/lib/profit";
 import { daysSince, LATE_DAYS, lateCustomers, slipNet } from "@/lib/queries";
+import { paymentProofs } from "@/lib/orders";
 import { useData, useSessionUser } from "@/lib/store";
 import { ago } from "./lead/bits";
+import { SalesRankCard } from "./sales-rank";
 
 /** Số dòng hiện ở mỗi mục việc. */
 const TOP = 4;
@@ -86,6 +90,7 @@ export function OverviewView() {
   const flow = pipeline(data);
   const toShip = ordersToShip(data);
   const stuck = stuckOrders(data, new Set(toShip.map((x) => x.order.id)));
+  const unpaid = unpaidOrders(data);
   const stock = lowStock(data);
   const pricing = data.orders.flatMap((order) => {
     const kind = costPending(data, order);
@@ -244,6 +249,31 @@ export function OverviewView() {
         );
       }),
     },
+    sees("orders") &&
+      unpaid.length > 0 && {
+        key: "unpaid",
+        title: "Đã xuất, chờ hoàn thành",
+        icon: HandCoinsIcon,
+        count: unpaid.length,
+        empty: "",
+        more: "/dat-hang",
+        rows: unpaid.slice(0, TOP).map(({ order, days }) => (
+          <li key={order.id}>
+            <Link href={`/dat-hang?don=${order.id}`} className={row}>
+              <Line
+                name={order.customer}
+                note={`${order.no}, ${
+                  paymentProofs(order).length
+                    ? "đã có ảnh, chuyển sang Hoàn thành"
+                    : "cần ảnh khách thanh toán"
+                }`}
+              />
+              <span className="shrink-0 font-medium">{days} ngày</span>
+              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+            </Link>
+          </li>
+        )),
+      },
     sees("orders") && {
       key: "stuck",
       title: "Đơn cần hối hàng",
@@ -254,7 +284,7 @@ export function OverviewView() {
       rows: stuck.slice(0, TOP).map(({ order, days }) => (
         <li key={order.id}>
           <Link href={`/dat-hang?don=${order.id}`} className={row}>
-            <Line name={order.customer} note={`${order.no}, ${stageLabel(order.stage)}`} />
+            <Line name={order.customer} note={order.no} stage={order.stage} />
             <span className={cn("shrink-0 font-medium", days >= 5 && "text-destructive")}>
               {days} ngày
             </span>
@@ -274,7 +304,7 @@ export function OverviewView() {
         rows: pricing.slice(0, TOP).map(({ order, kind }) => (
           <li key={order.id}>
             <Link href={`/dat-hang?don=${order.id}`} className={row}>
-              <Line name={order.customer} note={`${order.no}, ${stageLabel(order.stage)}`} />
+              <Line name={order.customer} note={order.no} stage={order.stage} />
               <span className="shrink-0 rounded-md bg-warning-soft px-2 py-1 text-xs font-medium text-warning">
                 {COST_PENDING_LABEL[kind]}
               </span>
@@ -358,7 +388,7 @@ export function OverviewView() {
 
       <header className="mb-5 flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div className="min-w-0">
-          <p className="text-2xl leading-tight font-semibold text-balance">
+          <p className="text-xl leading-tight font-semibold text-balance md:text-2xl">
             {greeting()}
             {user?.displayName && `, ${user.displayName}`}
           </p>
@@ -458,6 +488,8 @@ export function OverviewView() {
 
         {side && (
           <div className="grid min-w-0 items-start gap-3 md:grid-cols-2 xl:grid-cols-1">
+            {/* Doanh số là số liệu báo cáo, tính trên đơn đặt hàng: cần xem được cả hai mục. */}
+            {sees("orders") && sees("reports") && <SalesRankCard ym={pace.ym} />}
             {sees("orders") && (
               <Card size="sm">
                 <CardHeader>
@@ -661,11 +693,18 @@ function Tile({
   );
 }
 
-function Line({ name, note }: { name: string; note: string }) {
+function Line({ name, note, stage }: { name: string; note: string; stage?: Stage }) {
   return (
     <span className="min-w-0 flex-1">
       <span className="block truncate font-medium">{name}</span>
-      <span className="block truncate text-xs text-muted-foreground">{note}</span>
+      {stage ? (
+        <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+          {note}
+          <StageBadge stage={stage} className="py-0.5" />
+        </span>
+      ) : (
+        <span className="block truncate text-xs text-muted-foreground">{note}</span>
+      )}
     </span>
   );
 }

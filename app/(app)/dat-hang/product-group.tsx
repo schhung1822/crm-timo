@@ -62,10 +62,13 @@ export function ProductGroupCard({
           orderId,
         )
       : null;
-  const same = sale && sale.price === g.price && sale.per === g.per;
-  // Khách chưa từng mua mã này thì gợi ý giá bán tham khảo ghi trong Bảng thông tin vải.
-  const listed = !sale && product?.price ? { price: product.price, per: product.per } : null;
-  const listedSame = listed && listed.price === g.price && listed.per === g.per;
+  const atSale = sale && sale.price === g.price && sale.per === g.per;
+  // Giá bán lấy theo Bảng thông tin vải; khác giá bảng là do người dùng chỉnh riêng cho khách này.
+  const listed = product?.price ? { price: product.price, per: product.per } : null;
+  const atListed = listed && listed.price === g.price && listed.per === g.per;
+  const detail = product
+    ? [product.fabric, product.width && `khổ ${product.width}`].filter(Boolean).join(", ")
+    : "";
   const qty = g.colors.reduce((n, c) => n + (parseQty(c.qty) || 0), 0);
 
   return (
@@ -108,9 +111,7 @@ export function ProductGroupCard({
         <p className="-mt-1 text-muted-foreground">
           {product ? (
             <>
-              {[product.fabric, product.width && `khổ ${product.width}`]
-                .filter(Boolean)
-                .join(", ")}
+              {detail || "Bảng thông tin vải chưa ghi tên vải cho mã này"}
               {stock?.rolls.length ? (
                 <>
                   {". "}
@@ -121,7 +122,7 @@ export function ProductGroupCard({
               ) : null}
             </>
           ) : (
-            "Mã mới, chưa có trong Bảng thông tin vải. Tên vải sẽ hỏi lúc hàng về."
+            "Mã mới, chưa có trong Bảng thông tin vải nên chưa có tên vải và giá bán sẵn. Hãy nhập giá bán bên dưới."
           )}
         </p>
       )}
@@ -192,6 +193,9 @@ export function ProductGroupCard({
             <MoneyInput
               id={id}
               value={g.price}
+              // Chưa chọn mã: nhắc là giá sẽ tự điền theo Bảng thông tin vải, không cần gõ.
+              // Chữ ngắn để vừa ô trên điện thoại hẹp.
+              placeholder={typed ? "0" : "Tự điền"}
               onChange={(price) => onPatch({ price, auto: false, from: null })}
             />
           )}
@@ -202,42 +206,48 @@ export function ProductGroupCard({
           )}
         </Field>
       </div>
-      {sale && (
+      {listed ? (
         <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
           <span>
-            {same
-              ? "Giá lần trước của khách này"
-              : `Lần trước khách này mua ${num(sale.price)} đ/${sale.per}`}
-            , {sale.no} ngày {date(sale.date)}
+            {atListed
+              ? "Giá theo Bảng thông tin vải, sửa được nếu bán giá khác cho khách này."
+              : `Giá trong Bảng thông tin vải: ${num(listed.price)} đ/${listed.per}`}
           </span>
-          {!same && (
-            <button
-              type="button"
-              className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
-              onClick={() =>
-                onPatch({ price: sale.price, per: sale.per, auto: true, from: sale.no })
-              }
-            >
-              Dùng giá này
-            </button>
-          )}
-        </p>
-      )}
-
-      {listed && (
-        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
-          <span>
-            {listedSame
-              ? "Giá tham khảo trong Bảng thông tin vải"
-              : `Giá tham khảo trong Bảng thông tin vải: ${num(listed.price)} đ/${listed.per}`}
-          </span>
-          {!listedSame && (
+          {!atListed && (
             <button
               type="button"
               className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
               onClick={() =>
                 onPatch({ price: listed.price, per: listed.per, auto: true, from: FABRIC_PRICE })
               }
+            >
+              Dùng giá bảng
+            </button>
+          )}
+        </p>
+      ) : (
+        product &&
+        !g.price && (
+          <p className="text-muted-foreground">
+            Mã này chưa có giá trong Bảng thông tin vải, hãy nhập giá bán.
+          </p>
+        )
+      )}
+
+      {sale && (
+        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+          <span>
+            {atSale
+              ? "Lần trước khách này cũng mua giá này"
+              : `Lần trước khách này mua ${num(sale.price)} đ/${sale.per}`}
+            , {sale.no} ngày {date(sale.date)}
+          </span>
+          {!atSale && (
+            <button
+              type="button"
+              className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
+              // Chọn lại giá riêng của khách là chủ ý của người dùng, nên giữ như giá tự gõ.
+              onClick={() => onPatch({ price: sale.price, per: sale.per, auto: false, from: null })}
             >
               Dùng giá này
             </button>

@@ -19,8 +19,8 @@ import { attempt } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Data } from "@/lib/types";
 
-/** Thu nhỏ, cất vào kho ảnh rồi gắn mã ảnh vào sổ. */
-export async function addPhotos(files: File[], attach: (d: Data, ids: string[]) => void) {
+/** Thu nhỏ rồi cất vào kho ảnh, trả về mã ảnh; null nếu không lưu được tấm nào (đã báo lỗi). */
+export async function uploadPhotos(files: File[]) {
   const pictures: Picture[] = [];
   for (const f of files)
     try {
@@ -28,13 +28,19 @@ export async function addPhotos(files: File[], attach: (d: Data, ids: string[]) 
     } catch {
       toast(`Không đọc được ảnh “${f.name}”. Hãy thử ảnh JPG hoặc PNG.`, "error");
     }
-  if (!pictures.length) return;
-  let ids: string[];
+  if (!pictures.length) return null;
   try {
-    ids = await savePhotos(pictures);
+    return await savePhotos(pictures);
   } catch {
-    return toast("Không lưu được ảnh. Kiểm tra dung lượng còn trống của máy.", "error");
+    toast("Không lưu được ảnh. Kiểm tra dung lượng còn trống của máy.", "error");
+    return null;
   }
+}
+
+/** Thu nhỏ, cất vào kho ảnh rồi gắn mã ảnh vào sổ. */
+export async function addPhotos(files: File[], attach: (d: Data, ids: string[]) => void) {
+  const ids = await uploadPhotos(files);
+  if (!ids) return;
   const ok = attempt((d) => {
     attach(d, ids);
     return true;

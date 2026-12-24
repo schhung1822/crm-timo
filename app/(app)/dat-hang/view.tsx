@@ -1,9 +1,15 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
-import { KanbanIcon, PlusIcon, TableIcon, UserRoundIcon } from "lucide-react";
+import {
+  KanbanIcon,
+  PlusIcon,
+  SlidersHorizontalIcon,
+  TableIcon,
+  UserRoundIcon,
+} from "lucide-react";
 import {
   Confirm,
   DetailDialog,
@@ -17,8 +23,17 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { colorCode } from "@/lib/colors";
 import { date, fold, matches } from "@/lib/format";
-import { addPhotos, PhotoDrafts } from "@/components/app/photo-gallery";
-import { addProof, isWaiting, moveOrder, needsProof, stageLabel } from "@/lib/orders";
+import { addPhotos, PhotoDrafts, uploadPhotos } from "@/components/app/photo-gallery";
+import {
+  addProof,
+  heldRolls,
+  isWaiting,
+  moveOrder,
+  needsProof,
+  paymentProofs,
+  stageLabel,
+} from "@/lib/orders";
+import { deletePhotos } from "@/lib/photos";
 import { staffName, useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { useReadOnly } from "@/components/app/access";
@@ -40,6 +55,8 @@ export function OrdersView() {
   const [paletteId, setPaletteId] = useState(0);
   // -1 = mọi người, 0 = chưa giao cho ai, còn lại là mã tài khoản
   const [staffFilter, setStaffFilter] = useState(-1);
+  // Điện thoại: các ô lọc ẩn sau nút "Lọc" cho đỡ chiếm chỗ.
+  const [showFilters, setShowFilters] = useState(false);
   const me = useSessionUser();
   const staff = useStaff();
   const ownOnly = !!me?.ownOrdersOnly;
@@ -51,6 +68,10 @@ export function OrdersView() {
   const [slipId, setSlipId] = useState<number | null>(null);
   // Ảnh xác minh chọn sẵn trong hộp hỏi chuyển trạng thái.
   const [proof, setProof] = useState<File[]>([]);
+  // Đang tải ảnh thanh toán lên, trước khi đơn được chuyển sang Hoàn thành.
+  const [saving, setSaving] = useState(false);
+  // Chặn bấm đúp: nút chỉ khoá sau khi dựng lại, còn ref khoá ngay.
+  const uploading = useRef(false);
   // Mở từ trang Tổng quan: bật sẵn chi tiết đúng đơn đó.
   const router = useRouter();
   const params = useSearchParams();
@@ -127,6 +148,9 @@ export function OrdersView() {
       ),
   );
 
+  const hasFilters = data.palette.length > 0 || data.labels.length > 0 || !ownOnly;
+  const filtering = [!!wantedColor, !!activeLabel, activeStaff !== -1].filter(Boolean).length;
+
   // Bấm, chọn hay kéo thả đều phải xác nhận, để lỡ tay thì đơn không đổi trạng thái.
   const askMove = (id: number, to: Stage) => {
     const order = data.orders.find((o) => o.id === id);
@@ -138,32 +162,72 @@ export function OrdersView() {
     if (arriving) setReceiving({ order, move: true });
     else setPending({ order, to });
   };
-  const move = ({ order, to }: { order: Order; to: Stage }) => {
-    const moved = attempt((d) => moveOrder(d, order.id, to));
-    if (!moved) return;
+  const move = async ({ order, to }: { order: Order; to: Stage }) => {
+    // Sang Hoàn thành: ảnh thanh toán phải lưu được trước, rồi mới chuyển đơn.
+    let payment: string[] = [];
+    if (to === "done" && proof.length) {
+      if (uploading.current) return;
+      uploading.current = true;
+      setSaving(true);
+      const ids = await uploadPhotos(proof);
+      setSaving(false);
+      uploading.current = false;
+      if (!ids) return;
+      payment = ids;
+    }
+    const moved = attempt((d) => moveOrder(d, order.id, to, { payment }));
+    if (!moved) return void deletePhotos(payment).catch(() => {});
+    setPending(null);
     toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.`);
     if (needsProof(to) && proof.length)
       void addPhotos(proof, (d, ids) => addProof(d, order.id, to, ids));
   };
   const asked = useLast(pending);
+  // Sang Hoàn thành mà đơn chưa có ảnh thanh toán thì bắt buộc đính ảnh ngay trong hộp hỏi.
+  const paying = asked?.to === "done";
+  const current = asked && data.orders.find((o) => o.id === asked.order.id);
+  const mustProve = paying && !!current && paymentProofs(current).length === 0;
+  const stillHeld = paying ? heldRolls(data, asked.order.id).length : 0;
   const confirmMove = asked && (
     <Confirm
       open={!!pending}
-      onOpenChange={(next) => !next && setPending(null)}
+      onOpenChange={(next) => !next && !saving && setPending(null)}
       title={`Chuyển trạng thái đơn ${asked.order.no}?`}
       body={`${asked.order.customer}: từ “${stageLabel(asked.order.stage)}” sang “${stageLabel(asked.to)}”.`}
       action="Chuyển"
       cancel="Huỷ"
       variant="default"
-      onConfirm={() => move(asked)}
+      disabled={mustProve && proof.length === 0}
+      busy={saving}
+      keepOpen
+      onConfirm={() => void move(asked)}
     >
-      {needsProof(asked.to) && (
+      {stillHeld > 0 && (
+        <p role="note" className="rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning">
+          Còn {stillHeld} cây đang giữ cho đơn này mà chưa xuất. Hoàn thành thì các cây đó trở về hàng
+          bán tự do. Nếu khách trả tiền trước khi lấy hàng, hãy huỷ và đính ảnh ở mục “Ảnh thanh toán
+          của khách” trong chi tiết đơn: xuất hết hàng thì đơn tự Hoàn thành.
+        </p>
+      )}
+      {paying ? (
         <div>
           <p className="mb-1.5 font-medium">
-            Ảnh xác minh <span className="font-normal text-muted-foreground">(không bắt buộc)</span>
+            Ảnh khách thanh toán{" "}
+            <span className="font-normal text-muted-foreground">
+              {mustProve ? "(bắt buộc)" : "(đơn đã có ảnh, thêm nếu cần)"}
+            </span>
           </p>
           <PhotoDrafts files={proof} onChange={setProof} />
         </div>
+      ) : (
+        needsProof(asked.to) && (
+          <div>
+            <p className="mb-1.5 font-medium">
+              Ảnh xác minh <span className="font-normal text-muted-foreground">(không bắt buộc)</span>
+            </p>
+            <PhotoDrafts files={proof} onChange={setProof} />
+          </div>
+        )
       )}
     </Confirm>
   );
@@ -210,13 +274,34 @@ export function OrdersView() {
         </p>
       )}
 
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="mb-3 flex flex-wrap gap-2 md:mb-4">
         <SearchInput
           label="Tìm khách, mã hàng, màu"
           value={query}
           onChange={setQuery}
-          className="min-w-0 basis-full sm:max-w-sm sm:basis-0 sm:flex-1"
+          className="min-w-0 flex-1 basis-0 md:max-w-sm"
         />
+        {hasFilters && (
+          <Button
+            variant="outline"
+            className="h-10 bg-card md:hidden"
+            aria-expanded={showFilters}
+            aria-controls="order-filters"
+            onClick={() => setShowFilters((v) => !v)}
+          >
+            <SlidersHorizontalIcon />
+            Lọc
+            {filtering > 0 && (
+              <span className="min-w-5 rounded-full bg-primary px-1 text-center text-xs text-primary-foreground tabular-nums">
+                {filtering}
+              </span>
+            )}
+          </Button>
+        )}
+        <div
+          id="order-filters"
+          className={cn("flex w-full gap-2 md:contents", !showFilters && "max-md:hidden")}
+        >
         {data.palette.length > 0 && (
           <Picker
             label="Lọc theo màu"
@@ -231,7 +316,7 @@ export function OrdersView() {
                   label: `${colorCode(c)} ${c.name}`,
                 })),
             ]}
-            className="w-36 sm:w-44"
+            className="min-w-0 flex-1 md:w-44 md:flex-none"
           />
         )}
         {data.labels.length > 0 && (
@@ -243,7 +328,7 @@ export function OrdersView() {
               { value: 0, label: "Mọi nhãn" },
               ...data.labels.map((l) => ({ value: l.id, label: l.name })),
             ]}
-            className="w-32 sm:w-44"
+            className="min-w-0 flex-1 md:w-44 md:flex-none"
           />
         )}
         {!ownOnly && (
@@ -259,9 +344,10 @@ export function OrdersView() {
                 label: staffName(staff, id) || "…",
               })),
             ]}
-            className="w-32 sm:w-44"
+            className="min-w-0 flex-1 md:w-44 md:flex-none"
           />
         )}
+        </div>
       </div>
 
       {view === "board" ? (

@@ -41,7 +41,9 @@ export function SuppliersView() {
         {!readOnly && (
           <Button className={cn(goldButton, "h-10")} onClick={() => setAdding(true)}>
             <PlusIcon />
-            Thêm nhà cung cấp
+            <span>
+              Thêm<span className="max-md:sr-only"> nhà cung cấp</span>
+            </span>
           </Button>
         )}
       </PageTitle>

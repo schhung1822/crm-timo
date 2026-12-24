@@ -2,7 +2,8 @@
 import type { PoolClient } from "pg";
 import { COLLECTIONS, type Change, type Commit } from "../sync";
 import { canRead } from "../docs";
-import type { Data, Doc, Order, Role, Settings } from "../types";
+import { seesFabricCost } from "../permissions";
+import type { Data, Doc, Order, Product, Role, Settings } from "../types";
 import { HttpError, pool, q, transaction } from "./db";
 
 /**
@@ -100,6 +101,7 @@ const TABLES: Table[] = [
       col("weight", TXT),
       col("price", DBL),
       col("per", TXT),
+      col("cost_cny", DBL),
       col("note", TXT),
       col("photos", TXTS),
     ],
@@ -465,7 +467,29 @@ export async function loadBook(
       for (const t of TABLES) data[t.key] = await readTable(db, t);
       data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, role)) : [];
       if (staffId !== null) data.orders = (data.orders as Order[]).filter((o) => o.staffId === staffId);
+      // Giá nhập tệ của mã vải không rời máy chủ với vai trò không được xem.
+      if (!seesFabricCost(role)) for (const p of data.products as Product[]) p.costCny = 0;
       return { rev: state.rev as number, data: data as Data };
+    },
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+  );
+}
+
+/** Các bảng đủ để tính doanh số và lãi của đơn (lib/profit.ts). */
+const SALES_TABLES = ["orders", "rolls", "products"];
+
+/**
+ * Phần sổ đủ để tính doanh số và lãi của mọi đơn: đơn đặt hàng, cây vải, mã vải và thông tin cơ sở.
+ * Không lọc theo người xem, nên nơi gọi chỉ được trả về số đã cộng gộp, không trả đơn nào.
+ */
+export async function loadSalesBook(): Promise<Data | null> {
+  return transaction(
+    async (db) => {
+      if (!(await db.query("SELECT 1 FROM app_state")).rowCount) return null;
+      const data: Row = { settings: (await db.query(SETTINGS_SELECT)).rows[0] };
+      for (const t of TABLES)
+        if (SALES_TABLES.includes(t.key)) data[t.key] = await readTable(db, t);
+      return data as Data;
     },
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
   );
@@ -515,10 +539,29 @@ export function parseCommit(x: unknown): Commit {
 }
 
 /**
+ * Người không được xem giá nhập tệ của mã vải nhận về số 0 (xem `loadBook`), nên khi họ lưu một mã vải
+ * thì lấy lại giá nhập đang có trong sổ thay cho số họ gửi lên. Bản trình duyệt cũ chưa biết trường này
+ * (không gửi số nào) cũng được xử lý như vậy.
+ */
+async function keepCost(db: PoolClient, upsert: Row[], always: boolean) {
+  const blind = upsert.filter((e) => always || typeof e.costCny !== "number");
+  if (!blind.length) return;
+  const saved = await db.query("SELECT id, cost_cny FROM products WHERE id = ANY($1::int[])", [
+    blind.map((e) => e.id),
+  ]);
+  const old = new Map<number, number>(saved.rows.map((r) => [r.id, r.cost_cny]));
+  for (const e of blind) e.costCny = old.get(e.id) ?? 0;
+}
+
+/**
  * Ghi các thay đổi nếu `base` vẫn là phiên bản hiện tại, trả về phiên bản mới.
  * `base = 0` nghĩa là tạo sổ lần đầu. Ai đã lưu trước thì ném 409.
  */
-export async function commitBook({ base, meta, tables }: Commit): Promise<number> {
+export async function commitBook(
+  { base, meta, tables }: Commit,
+  /** Người lưu không được xem giá nhập tệ của mã vải: giữ nguyên số đang có trong sổ */
+  { keepFabricCost = false } = {},
+): Promise<number> {
   const conflict = async () => new HttpError(409, "Sổ vừa được lưu từ nơi khác.", { rev: await currentRev() });
   return transaction(async (db) => {
     const seq = SEQ.map((k) => meta.seq[k]);
@@ -553,6 +596,7 @@ export async function commitBook({ base, meta, tables }: Commit): Promise<number
       if (change.remove.length)
         await db.query(`DELETE FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [change.remove]);
       if (!upsert.length) continue;
+      if (t.key === "products") await keepCost(db, upsert, keepFabricCost);
       await db.query(upsertSql(t.table, t.cols), [JSON.stringify(upsert.map((e) => toRow(t.cols, e)))]);
       // Phần con của dòng đã sửa được ghi lại từ đầu.
       const ids = upsert.map((e) => e.id);

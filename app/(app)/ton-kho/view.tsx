@@ -113,18 +113,18 @@ export function StockView() {
       />
 
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-col gap-3 sm:flex-row lg:min-w-0 lg:flex-1">
+        <div className="flex gap-2 sm:gap-3 lg:min-w-0 lg:flex-1">
           <SearchInput
             label="Tìm mã, tên vải, màu, mẻ nhuộm"
             value={query}
             onChange={setQuery}
-            className="w-full sm:max-w-xs"
+            className="min-w-0 flex-1 sm:max-w-xs"
           />
           <ColorFilter
             stocks={stocks}
             value={color}
             onChange={setColor}
-            className="w-full sm:w-60"
+            className="w-36 shrink-0 sm:w-60"
           />
         </div>
         <Tabs value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
@@ -211,7 +211,7 @@ function StockRow({ stock, onOpen }: { stock: ProductStock; onOpen: () => void }
           {level !== "ok" && <LevelBadge level={level} />}
         </span>
         <span className="block truncate text-sm text-muted-foreground">
-          {product.fabric}
+          {product.fabric || "Chưa có tên vải"}
           {product.width && <span className="lg:hidden">, khổ {product.width}</span>}
         </span>
       </span>

@@ -64,7 +64,16 @@ export function DocHeader({ title, lines }: { title: string; lines: string[] }) 
 }
 
 /** Mã QR chuyển khoản vào tài khoản của cơ sở; chưa khai báo tài khoản ở Cài đặt thì không in. */
-export function PayQr({ amount, note }: { amount: number; note: string }) {
+export function PayQr({
+  amount,
+  note,
+  label = "Số tiền",
+}: {
+  amount: number;
+  note: string;
+  /** Tên của số tiền trên mã, vd. "Số tiền còn lại" */
+  label?: string;
+}) {
   const { bankBin, bankAccount, bankHolder } = useData().settings;
   const payload = bankBin && bankAccount ? vietQrPayload(bankBin, bankAccount, amount, note) : "";
   const grid = useMemo(() => (payload ? qrMatrix(payload) : null), [payload]);
@@ -90,7 +99,7 @@ export function PayQr({ amount, note }: { amount: number; note: string }) {
         {bankHolder && <p className="uppercase">{bankHolder}</p>}
         {amount > 0 && (
           <p>
-            Số tiền: <b>{money(amount)}</b>
+            {label}: <b>{money(amount)}</b>
           </p>
         )}
         <p className="text-neutral-600">Nội dung: {plainText(note).slice(0, 25)}</p>

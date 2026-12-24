@@ -26,6 +26,7 @@ export const newProduct = (
   weight: "",
   price: 0,
   per: "kg",
+  costCny: 0,
   prices: [],
   note: "",
   colors: [],
@@ -33,7 +34,11 @@ export const newProduct = (
 });
 
 export type ImportInput = {
-  product: { id: number } | { code: string; fabric: string; width: string };
+  /**
+   * Mã có sẵn, hoặc mã chưa có trong Bảng thông tin vải: chỉ cần mã, nhập xong mã được thêm vào bảng,
+   * tên vải và khổ bổ sung sau ở đó.
+   */
+  product: { id: number } | { code: string; fabric?: string; width?: string };
   date: string;
   note: string;
   /** Hàng về cho một đơn đặt hàng thì giữ riêng cho đơn đó */
@@ -58,14 +63,16 @@ export function importRolls(d: Data, input: ImportInput) {
     need(product, "Chưa chọn mã hàng.");
   } else {
     const code = input.product.code.trim().toUpperCase();
-    const fabric = input.product.fabric.trim();
     need(code, "Chưa nhập mã hàng.");
-    need(fabric, "Chưa nhập tên vải.");
     need(
       !d.products.some((p) => p.code === code),
       `Mã ${code} đã có. Hãy chuyển sang "Mã có sẵn" để nhập thêm.`,
     );
-    product = newProduct(d, { code, fabric, width: input.product.width.trim() });
+    product = newProduct(d, {
+      code,
+      fabric: input.product.fabric?.trim() ?? "",
+      width: input.product.width?.trim() ?? "",
+    });
     d.products.push(product);
   }
 

@@ -31,7 +31,7 @@ import {
   sumKg,
   today,
 } from "@/lib/format";
-import { isWaiting, orderReady, orderTotal } from "@/lib/orders";
+import { awaitingPayment, isWaiting, orderReady, orderTotal } from "@/lib/orders";
 import {
   daysSince,
   KIND_LABEL,
@@ -45,7 +45,7 @@ import {
   type DocKind,
 } from "@/lib/queries";
 import { useData } from "@/lib/store";
-import { ProfitSection } from "./profit-card";
+import { ProfitSection, SalesSection } from "./profit-card";
 
 type Row = { name: string; kg: number; total: number };
 
@@ -91,7 +91,8 @@ function days(ym: string, slips: { date: string; total: number }[]): DayPoint[] 
 export function ReportView() {
   const data = useData();
   // Giá nhập và lãi chỉ cho người xem được mục Nhà cung cấp.
-  const canSeeCost = useCanSee()("suppliers");
+  const sees = useCanSee();
+  const canSeeCost = sees("suppliers");
   const [ym, setYm] = useState(() => today().slice(0, 7));
   const [doc, setDoc] = useState<DocRef | null>(null);
   useLayoutEffect(() => () => setDoc(null), []);
@@ -102,7 +103,9 @@ export function ReportView() {
     ...new Set([
       today().slice(0, 7),
       ym,
-      ...[...data.slips, ...data.receipts, ...data.returns].map((x) => x.date.slice(0, 7)),
+      ...[...data.slips, ...data.receipts, ...data.returns, ...data.orders].map((x) =>
+        x.date.slice(0, 7),
+      ),
     ]),
   ]
     .sort()
@@ -161,7 +164,10 @@ export function ReportView() {
   ].sort((a, b) => b.kg - a.kg);
   const orderedByColor = (name: string) =>
     data.orders.filter(
-      (o) => o.stage !== "done" && o.lines.some((l) => fold(l.color) === fold(name)),
+      (o) =>
+        o.stage !== "done" &&
+        !awaitingPayment(data, o) &&
+        o.lines.some((l) => fold(l.color) === fold(name)),
     ).length;
 
   // Biểu đồ cột kết thúc ở tháng này, trừ khi đang xem tháng cũ hơn khoảng đó.
@@ -403,7 +409,11 @@ export function ReportView() {
         </Card>
       </div>
 
-      {canSeeCost && <ProfitSection ym={ym} />}
+      {canSeeCost ? (
+        <ProfitSection ym={ym} months={shown.map((p) => p.ym)} onSelect={setYm} />
+      ) : (
+        sees("orders") && <SalesSection ym={ym} />
+      )}
 
       <h2 className="mt-6 mb-2 font-semibold">Chứng từ trong tháng</h2>
       {docs.length === 0 ? (

@@ -11,7 +11,7 @@ import type { Data, PriceChange, Product } from "./types";
 
 export type FabricInput = Pick<
   Product,
-  "code" | "fabric" | "width" | "composition" | "weight" | "price" | "per" | "note"
+  "code" | "fabric" | "width" | "composition" | "weight" | "price" | "per" | "costCny" | "note"
 > & {
   /** Tên các màu trong bảng màu của vải, theo đúng thứ tự hiển thị */
   colors: string[];
@@ -25,6 +25,7 @@ export const blankFabric = (): FabricInput => ({
   weight: "",
   price: 0,
   per: "kg",
+  costCny: 0,
   note: "",
   colors: [],
 });
@@ -37,6 +38,7 @@ export const fabricInput = (p: Product): FabricInput => ({
   weight: p.weight,
   price: p.price,
   per: p.per,
+  costCny: p.costCny,
   note: p.note,
   colors: p.colors.map((c) => c.name),
 });
@@ -77,6 +79,7 @@ export function saveFabric(d: Data, id: number | null, input: FabricInput, autho
   const clash = d.products.find((p) => p.id !== id && fold(p.code) === fold(code));
   need(!clash, `Mã ${code} đã có trong bảng (${clash?.fabric}).`);
   need(input.price >= 0, "Giá bán chưa hợp lệ.");
+  need(Number.isFinite(input.costCny) && input.costCny >= 0, "Giá nhập chưa hợp lệ.");
 
   const colors: Product["colors"] = [];
   for (const raw of input.colors) {
@@ -124,6 +127,7 @@ export function saveFabric(d: Data, id: number | null, input: FabricInput, autho
     weight: input.weight.trim(),
     price: input.price,
     per: input.per,
+    costCny: input.costCny,
     note: input.note.trim(),
     colors,
   });

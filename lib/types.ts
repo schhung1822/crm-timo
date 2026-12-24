@@ -40,6 +40,11 @@ export type Product = {
   /** Giá bán tham khảo mỗi ký hoặc mét (`per`); 0 = chưa có */
   price: number;
   per: "kg" | "m";
+  /**
+   * Giá nhập bằng tệ (¥) cho mỗi ký hoặc mét, cùng cách tính với giá bán (`per`); 0 = chưa ghi.
+   * Chỉ quản lý và kế toán được xem (`seesFabricCost`): vai trò khác luôn nhận về 0.
+   */
+  costCny: number;
   /** Lịch sử giá bán tham khảo, lần cũ trước, lần mới sau; lần cuối khớp với `price` và `per` */
   prices: PriceChange[];
   note: string;

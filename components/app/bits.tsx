@@ -1,5 +1,7 @@
 "use client";
 
+import { createPortal } from "react-dom";
+import { useHeaderSlot } from "./header-slot";
 import { useId, useState } from "react";
 import { cn } from "cn";
 import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
@@ -27,10 +29,17 @@ import type { Level } from "@/lib/queries";
 
 /** Tên trang không hiện ra, chỉ để trình đọc màn hình; nút của trang nằm một hàng riêng. */
 export function PageTitle({ title, children }: { title: string; children?: React.ReactNode }) {
+  // Trên điện thoại nút của trang nằm ngay trên thanh đầu, khỏi tốn thêm một hàng.
+  const header = useHeaderSlot();
   return (
     <>
       <h1 className="sr-only">{title}</h1>
-      {children && <div className="mb-5 flex flex-wrap items-center justify-end gap-3">{children}</div>}
+      {children &&
+        (header ? (
+          createPortal(children, header)
+        ) : (
+          <div className="mb-5 flex flex-wrap items-center justify-end gap-3">{children}</div>
+        ))}
     </>
   );
 }
@@ -122,12 +131,14 @@ export function Picker<T extends string | number>({
   id?: string;
   label?: string;
   value: T | null;
-  options: { value: T; label: string }[];
+  /** `dot`: lớp màu nền của chấm tròn đứng trước nhãn (vd. màu trạng thái đơn) */
+  options: { value: T; label: string; dot?: string }[];
   placeholder?: string;
   onChange: (value: T) => void;
   className?: string;
   disabled?: boolean;
 }) {
+  const dot = options.find((o) => o.value === value)?.dot;
   return (
     <Select
       items={options}
@@ -140,11 +151,21 @@ export function Picker<T extends string | number>({
         aria-label={label}
         className={cn("w-full bg-card data-[size=default]:h-10", className)}
       >
-        <SelectValue placeholder={placeholder} />
+        {dot ? (
+          <span className="flex min-w-0 items-center gap-2">
+            <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full", dot)} />
+            <span className="truncate">
+              <SelectValue placeholder={placeholder} />
+            </span>
+          </span>
+        ) : (
+          <SelectValue placeholder={placeholder} />
+        )}
       </SelectTrigger>
       <SelectContent alignItemWithTrigger={false} align="start" className="p-1">
         {options.map((o) => (
           <SelectItem key={o.value} value={o.value} className="min-h-9">
+            {o.dot && <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full", o.dot)} />}
             {o.label}
           </SelectItem>
         ))}
@@ -195,7 +216,7 @@ export function Figures({
       )}
     >
       {items.map((i) => (
-        <div key={i.label} className="flex min-w-0 flex-col bg-card px-4 py-3">
+        <div key={i.label} className="flex min-w-0 flex-col bg-card px-4 py-2 sm:py-3">
           <dt className="text-sm text-muted-foreground">{i.label}</dt>
           <dd className="text-lg font-semibold text-primary">{i.value}</dd>
           {i.note && <dd className="text-sm text-muted-foreground">{i.note}</dd>}
@@ -297,6 +318,9 @@ export function Confirm({
   variant = "destructive",
   onConfirm,
   children,
+  disabled,
+  busy,
+  keepOpen,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -308,6 +332,12 @@ export function Confirm({
   onConfirm: () => void;
   /** Phần nhập thêm đi kèm câu hỏi */
   children?: React.ReactNode;
+  /** Chưa đủ điều kiện để đồng ý */
+  disabled?: boolean;
+  /** Đang lưu: khoá cả hai nút */
+  busy?: boolean;
+  /** Không tự đóng khi đồng ý; nơi gọi đóng sau khi lưu xong */
+  keepOpen?: boolean;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -318,16 +348,19 @@ export function Confirm({
         </DialogHeader>
         {children}
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" size="lg" />}>{cancel}</DialogClose>
+          <DialogClose render={<Button variant="outline" size="lg" />} disabled={busy}>
+            {cancel}
+          </DialogClose>
           <Button
             variant={variant}
             size="lg"
+            disabled={disabled || busy}
             onClick={() => {
-              onOpenChange(false);
+              if (!keepOpen) onOpenChange(false);
               onConfirm();
             }}
           >
-            {action}
+            {busy ? "Đang lưu…" : action}
           </Button>
         </DialogFooter>
       </DialogContent>

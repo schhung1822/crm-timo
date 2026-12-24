@@ -1,5 +1,13 @@
 import { addMonths, daysInMonth, today } from "./format";
-import { heldRolls, isWaiting, movedAt, orderReady, orderTotal, STAGES } from "./orders";
+import {
+  awaitingPayment,
+  heldRolls,
+  isWaiting,
+  movedAt,
+  orderReady,
+  orderTotal,
+  STAGES,
+} from "./orders";
 import { balanceOf, canTake, daysSince } from "./queries";
 import type { Data, Order, Stage } from "./types";
 
@@ -106,13 +114,21 @@ export const STUCK_DAYS = 3;
 /** Đơn có hàng trong kho (giữ riêng hoặc kho có sẵn), hoặc đã về mà chưa nhập kho. */
 export function ordersToShip(d: Data) {
   return d.orders
-    .filter((o) => o.stage !== "done")
+    .filter((o) => o.stage !== "done" && !awaitingPayment(d, o))
     .map((order) => ({
       order,
       held: heldRolls(d, order.id).length,
       ready: orderReady(d, order),
     }))
     .filter((x) => x.held > 0 || x.ready || x.order.stage === "arrived");
+}
+
+/** Đơn đã xuất hàng mà chưa có ảnh khách thanh toán để hoàn thành, chờ lâu nhất trước. */
+export function unpaidOrders(d: Data) {
+  return d.orders
+    .filter((o) => awaitingPayment(d, o))
+    .map((order) => ({ order, days: daysSince(stageSince(order)) }))
+    .sort((a, b) => b.days - a.days);
 }
 
 /** Đơn còn chờ nhà cung cấp và đã đứng yên quá lâu, lâu nhất trước. */

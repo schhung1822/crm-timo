@@ -36,7 +36,30 @@ export const nextStage = (id: Stage) => STAGES[stageIndex(id) + 1];
 /** Đơn còn đang chờ hàng từ nhà cung cấp. */
 export const isWaiting = (o: Pick<Order, "stage">) => stageIndex(o.stage) < stageIndex("arrived");
 
-/** Các chặng cần chụp ảnh xác minh. */
+/**
+ * Ảnh khách đã thanh toán còn hiệu lực, điều kiện để đơn được sang Hoàn thành. Đơn từng hoàn thành rồi bị mở
+ * lại thì ảnh của lần trước không tính nữa, phải đính ảnh mới.
+ */
+export function paymentProofs(o: Pick<Order, "log">) {
+  let since = 0;
+  let wasDone = false;
+  o.log.forEach((x, i) => {
+    if (x.stage === "done") wasDone = true;
+    else if (x.stage && wasDone) {
+      since = i;
+      wasDone = false;
+    }
+  });
+  return o.log.slice(since).flatMap((x) => (x.proof === "done" ? (x.photos ?? []) : []));
+}
+
+/** Đã xuất hết hàng đang giữ, đơn chỉ còn chờ khách thanh toán. */
+export const awaitingPayment = (d: Data, o: Order) =>
+  o.stage === "arrived" &&
+  d.slips.some((s) => s.orderId === o.id) &&
+  heldRolls(d, o.id).length === 0;
+
+/** Các chặng nên chụp ảnh xác minh (không bắt buộc). Ảnh thanh toán để Hoàn thành thì xem `paymentProofs`. */
 export const needsProof = (id: Stage) => id === "reported" || id === "gathered" || id === "arrived";
 
 export const proofPhotos = (o: Order, stage: Stage) =>
@@ -82,6 +105,20 @@ export function orderTotal(o: Pick<Order, "lines">) {
     sum += total;
   }
   return o.lines.length ? sum : null;
+}
+
+/**
+ * Số tiền ghi trên mã QR chuyển khoản của phiếu đặt hàng. Đã tính được thành tiền thì là số còn phải thu
+ * (thành tiền trừ cọc); chưa tính được (đặt theo cây, chờ số ký thực về) thì là tiền cọc. `amount` = 0 là
+ * mã không ghi số tiền; null là không in mã vì khách đã cọc đủ hoặc dư.
+ */
+export function orderQr(
+  o: Pick<Order, "lines" | "deposit">,
+): { amount: number; label: string } | null {
+  const total = orderTotal(o);
+  if (total === null) return { amount: o.deposit, label: "Tiền cọc" };
+  if (o.deposit <= 0) return { amount: total, label: "Số tiền" };
+  return total > o.deposit ? { amount: total - o.deposit, label: "Số tiền còn lại" } : null;
 }
 
 /** Tiền vải phải trả nhà cung cấp; null khi có dòng đã ghi giá nhập mà chưa đủ số để tính. */
@@ -319,6 +356,15 @@ function syncDeposit(d: Data, order: Order, method: Receipt["method"], date: str
   }
 }
 
+/** Chặn chuyển một đơn sang Hoàn thành khi chưa có ảnh khách thanh toán. Đơn đã hoàn thành sẵn thì bỏ qua. */
+function needPayment(order: Order, stage: Stage) {
+  if (stage === "done" && order.stage !== "done")
+    need(
+      paymentProofs(order).length,
+      "Cần ảnh xác minh thanh toán của khách mới chuyển đơn sang Hoàn thành được.",
+    );
+}
+
 function setStage(d: Data, order: Order, stage: Stage) {
   if (order.stage === stage) return;
   order.stage = stage;
@@ -328,6 +374,7 @@ function setStage(d: Data, order: Order, stage: Stage) {
 }
 
 export function createOrder(d: Data, input: OrderInput) {
+  need(input.stage !== "done", "Đơn mới chưa thể Hoàn thành: cần ảnh thanh toán của khách trước.");
   const order: Order = {
     ...build(d, input),
     fxRate: 0,
@@ -351,14 +398,30 @@ function find(d: Data, id: number) {
 export function updateOrder(d: Data, id: number, input: OrderInput) {
   const order = find(d, id);
   const { stage, ...next } = build(d, input, order.lines.map((l) => l.color));
+  needPayment(order, stage);
   Object.assign(order, next);
   setStage(d, order, stage);
   syncDeposit(d, order, input.depositMethod, today());
   return order;
 }
 
-export function moveOrder(d: Data, id: number, stage: Stage) {
+export function moveOrder(
+  d: Data,
+  id: number,
+  stage: Stage,
+  {
+    payment = [],
+    trusted = false,
+  }: {
+    /** Ảnh khách thanh toán vừa tải lên, ghi vào đơn cùng lúc chuyển bước */
+    payment?: string[];
+    /** Chỉ dữ liệu mẫu dùng: bỏ qua điều kiện ảnh thanh toán */
+    trusted?: boolean;
+  } = {},
+) {
   const order = find(d, id);
+  if (payment.length) addProof(d, id, "done", payment);
+  if (!trusted) needPayment(order, stage);
   setStage(d, order, stage);
   return order;
 }
@@ -459,10 +522,20 @@ export function removeLogPhoto(d: Data, id: number, photo: string) {
   const order = find(d, id);
   const entry = order.log.find((x) => x.photos?.includes(photo));
   need(entry, "Không tìm thấy ảnh này.");
+  if (order.stage === "done" && entry.proof === "done")
+    need(
+      paymentProofs(order).some((x) => x !== photo),
+      "Đơn đã hoàn thành phải giữ ít nhất một ảnh thanh toán. Thêm ảnh đúng trước rồi xoá ảnh này.",
+    );
   entry.photos = entry.photos!.filter((x) => x !== photo);
   order.log.push({
     at: now(),
-    text: entry.proof ? `Xoá 1 ảnh xác minh “${stageLabel(entry.proof)}”` : "Xoá 1 ảnh đính kèm",
+    text:
+      entry.proof === "done"
+        ? "Xoá 1 ảnh thanh toán của khách"
+        : entry.proof
+          ? `Xoá 1 ảnh xác minh “${stageLabel(entry.proof)}”`
+          : "Xoá 1 ảnh đính kèm",
   });
 }
 
@@ -519,9 +592,6 @@ export type ReceiveInput = {
   lines: {
     /** Vị trí dòng trong đơn */
     line: number;
-    /** Chỉ cần khi mã hàng chưa có trong kho */
-    fabric: string;
-    width: string;
     color: string;
     hex: string;
     lot: string;
@@ -529,7 +599,10 @@ export type ReceiveInput = {
   }[];
 };
 
-/** Hàng của đơn về tới: ghi từng cây vào tồn kho và giữ riêng cho đơn này. */
+/**
+ * Hàng của đơn về tới: ghi từng cây vào tồn kho và giữ riêng cho đơn này. Tên vải lấy theo
+ * Bảng thông tin vải; mã chưa có trong bảng thì được thêm vào, tên vải bổ sung sau ở đó.
+ */
 export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
   const order = find(d, id);
   const lines = input.lines.filter((l) => l.kgs.length);
@@ -554,13 +627,7 @@ export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
     const text = order.lines[group[0].line].product;
     const known = findProduct(d, text);
     importRolls(d, {
-      product: known
-        ? { id: known.id }
-        : {
-            code: text,
-            fabric: group.find((l) => l.fabric.trim())?.fabric ?? "",
-            width: group.find((l) => l.width.trim())?.width ?? "",
-          },
+      product: known ? { id: known.id } : { code: text },
       date: input.date,
       note: `Hàng về đơn ${order.no}, ${order.customer}`,
       orderId: id,
@@ -616,14 +683,47 @@ export function slipDraftOf(d: Data, order: Order) {
   return draft;
 }
 
-/** Tạo phiếu xuất cho một đơn. Giao hết hàng đang giữ thì đơn tự sang Hoàn thành. */
+/**
+ * Đơn chưa đánh dấu hàng về mà mới giao được một phần: còn dòng chưa xuất cây nào, hoặc đặt theo cây mà
+ * xuất chưa đủ cây. Đơn như vậy còn chờ hàng, xuất hết số đang giữ cũng chưa phải đã giao xong.
+ */
+function partlyShipped(d: Data, order: Order) {
+  if (!isWaiting(order)) return false;
+  const sent = d.slips.filter((s) => s.orderId === order.id).flatMap((s) => s.lines);
+  return order.lines.some((line) => {
+    const code = fold(line.product.trim());
+    const color = fold(line.color.trim());
+    const id = findProduct(d, line.product)?.id;
+    const rolls = sent
+      .filter(
+        (s) =>
+          (!color || fold(s.color.trim()) === color) &&
+          // Hàng giao thẳng không có mã trong kho, chỉ còn chữ trên phiếu để so.
+          (s.productId === null ? fold(s.label).includes(code) : s.productId === id),
+      )
+      .reduce((n, s) => n + s.rolls.length, 0);
+    // Hai dòng cùng mã cùng màu thì số cây đặt cộng lại.
+    const wanted = order.lines
+      .filter((x) => x.unit === "roll" && fold(x.product.trim()) === code && fold(x.color.trim()) === color)
+      .reduce((n, x) => n + x.qty, 0);
+    return rolls === 0 || rolls < wanted;
+  });
+}
+
+/**
+ * Tạo phiếu xuất cho một đơn. Giao hết hàng đang giữ: đã có ảnh khách thanh toán thì đơn tự sang Hoàn thành,
+ * chưa có thì đơn sang (hoặc ở lại) "Đã về chờ thanh toán".
+ */
 export function createOrderSlip(d: Data, orderId: number, input: SlipInput) {
   const order = find(d, orderId);
   const slip = createSlip(d, { ...input, orderId });
   order.log.push({ at: now(), text: `Xuất phiếu ${slip.no}, ${money(slip.total)}` });
-  const done = order.stage !== "done" && heldRolls(d, orderId).length === 0;
+  const shipped =
+    order.stage !== "done" && heldRolls(d, orderId).length === 0 && !partlyShipped(d, order);
+  const done = shipped && paymentProofs(order).length > 0;
   if (done) setStage(d, order, "done");
-  return { slip, done };
+  else if (shipped && stageIndex(order.stage) < stageIndex("arrived")) setStage(d, order, "arrived");
+  return { slip, done, awaiting: shipped && !done };
 }
 
 /** Đơn lưu từ bản trước: gắn với khách trong danh sách và đưa tiền cọc vào công nợ. */

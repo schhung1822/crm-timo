@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 import { EyeIcon, LockIcon } from "lucide-react";
-import type { Section } from "@/lib/permissions";
+import { seesFabricCost, type Section } from "@/lib/permissions";
 import { useSessionUser } from "@/lib/store";
 
 /** Trang hiện tại chỉ được xem: các nút thao tác chính (PageTitle) tự ẩn đi. */
@@ -29,6 +29,12 @@ export function useHasEdit() {
 export function useCanSee() {
   const perms = useSessionUser()?.permissions;
   return (section: Section) => !perms || perms[section] !== "none";
+}
+
+/** Có được xem giá nhập tệ của mã vải không: chỉ quản lý và kế toán. */
+export function useSeesFabricCost() {
+  const role = useSessionUser()?.role;
+  return !role || seesFabricCost(role);
 }
 
 export function ReadOnlyBanner({ label }: { label: string }) {

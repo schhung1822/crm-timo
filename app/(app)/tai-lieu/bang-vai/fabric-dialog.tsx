@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { cn } from "cn";
 import { Trash2Icon, XIcon } from "lucide-react";
+import { useSeesFabricCost } from "@/components/app/access";
 import {
   Confirm,
   Field,
@@ -37,6 +38,7 @@ import {
   type FabricInput,
 } from "@/lib/fabrics";
 import { dateTime, fold, kg, num } from "@/lib/format";
+import { lastFxRate, parseQty, qtyNum } from "@/lib/orders";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Product } from "@/lib/types";
@@ -140,7 +142,7 @@ function Photos({ product: p, edit }: { product: Product; edit?: boolean }) {
       ) : (
         <PhotoGallery
           className={PHOTO_GRID}
-          title={`${p.code} · ${p.fabric}`}
+          title={[p.code, p.fabric].filter(Boolean).join(" · ")}
           photos={p.photos}
           onAdd={edit ? (d, ids) => addProductPhotos(d, p.id, ids) : undefined}
           onRemove={edit ? (d, id) => removeProductPhoto(d, p.id, id) : undefined}
@@ -201,26 +203,40 @@ function useUsageText(product: Product | null) {
 function FabricCard({ product: p }: { product: Product }) {
   const data = useData();
   const usage = useUsageText(p);
-  const facts: [string, string][] = [
+  const seesCost = useSeesFabricCost();
+  const fx = lastFxRate(data);
+  const facts: [label: string, value: string, more?: string][] = [
     ["Khổ vải", p.width],
     ["Định lượng", p.weight],
     ["Thành phần", p.composition],
     ["Giá bán tham khảo", p.price ? `${num(p.price)} đ/${p.per}` : ""],
   ];
+  // Giá nhập chỉ quản lý và kế toán thấy; vai trò khác không nhận được số này từ máy chủ.
+  if (seesCost)
+    facts.push([
+      "Giá nhập (tệ)",
+      p.costCny ? `¥${qtyNum(p.costCny)}/${p.per}` : "",
+      p.costCny && fx > 0 ? `khoảng ${num(Math.round(p.costCny * fx))} đ/${p.per}` : undefined,
+    ]);
   return (
     <>
       <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
         <DialogTitle className="text-lg font-semibold">
-          {p.code} · {p.fabric}
+          {[p.code, p.fabric].filter(Boolean).join(" · ")}
         </DialogTitle>
         {usage && <DialogDescription>{usage}.</DialogDescription>}
       </DialogHeader>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
-          {facts.map(([label, value]) => (
+          {facts.map(([label, value, more]) => (
             <div key={label} className="min-w-0">
               <dt className="text-sm text-muted-foreground">{label}</dt>
-              <dd className="font-medium">{value || "—"}</dd>
+              <dd className="font-medium">
+                {value || "—"}
+                {more && (
+                  <span className="block text-sm font-normal text-muted-foreground">{more}</span>
+                )}
+              </dd>
             </div>
           ))}
         </dl>
@@ -271,6 +287,11 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
   // Ảnh chọn lúc thêm vải mới: vải chưa có trong bảng nên giữ tạm, bấm Thêm vải mới lưu.
   const [drafts, setDrafts] = useState<File[]>([]);
   const set = (patch: Partial<FabricInput>) => setForm((f) => ({ ...f, ...patch }));
+  // Giá nhập gõ bằng tệ, có thể lẻ (10,5), nên giữ dạng chữ tới lúc lưu.
+  const seesCost = useSeesFabricCost();
+  const [cost, setCost] = useState(() => (product?.costCny ? qtyNum(product.costCny) : ""));
+  const costCny = parseQty(cost);
+  const fx = lastFxRate(data);
   const usage = useUsageText(product);
   const use = product ? fabricUsage(data, product) : null;
   const used = !!use && use.rolls + use.imports + use.slips + use.orders > 0;
@@ -286,7 +307,11 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
     );
 
   const submit = () => {
-    const saved = attempt((d) => saveFabric(d, product?.id ?? null, form, author));
+    if (seesCost && Number.isNaN(costCny))
+      return toast("Giá nhập chưa đúng. Gõ số tệ, ví dụ 25 hoặc 25,5.", "error");
+    // Người không thấy giá nhập thì gửi lại số đang có (0); máy chủ giữ nguyên giá nhập trong sổ.
+    const input = { ...form, costCny: seesCost ? costCny : (product?.costCny ?? 0) };
+    const saved = attempt((d) => saveFabric(d, product?.id ?? null, input, author));
     if (!saved) return;
     toast(product ? `Đã lưu ${saved.code}.` : `Đã thêm ${saved.code} vào bảng.`);
     if (drafts.length) void addPhotos(drafts, (d, ids) => addProductPhotos(d, saved.id, ids));
@@ -382,6 +407,33 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
               )}
             </Field>
           </div>
+          {seesCost && (
+            <Field
+              label={`Giá nhập (¥/${form.per})`}
+              hint={
+                <>
+                  {costCny > 0 && fx > 0 && (
+                    <span className="text-primary">
+                      Khoảng {num(Math.round(costCny * fx))} đ/{form.per} theo tỷ giá {num(fx)} đ/¥.{" "}
+                    </span>
+                  )}
+                  Nhập bằng tệ. Chỉ quản lý và kế toán thấy giá này, không có trong tệp PDF gửi
+                  khách.
+                </>
+              }
+            >
+              {(id) => (
+                <TextInput
+                  id={id}
+                  inputMode="decimal"
+                  placeholder="0"
+                  className="text-right sm:max-w-40"
+                  value={cost}
+                  onChange={(e) => setCost(e.target.value)}
+                />
+              )}
+            </Field>
+          )}
           <Field label="Thành phần">
             {(id) => (
               <TextInput

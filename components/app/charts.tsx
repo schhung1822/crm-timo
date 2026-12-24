@@ -95,6 +95,117 @@ export function BarList({ rows }: { rows: BarRow[] }) {
 
 const SERIES = ["bg-chart-1", "bg-chart-2"];
 
+export type RankRow = {
+  key: string | number;
+  /** Thứ hạng; null = không xếp hạng (chưa có số, hoặc dòng gom "chưa giao") */
+  rank: number | null;
+  name: string;
+  /** Nhãn nhỏ cạnh tên, vd. "Bạn" */
+  tag?: string;
+  /** Ghi chú dưới tên và con số phụ ở bên phải của dòng ghi chú */
+  note?: string;
+  subtext?: string;
+  /** Con số chính bên phải tên */
+  text: string;
+  title?: string;
+  /** Độ dài thanh chính; có `b` thì vẽ thêm thanh phụ trên cùng thang đo */
+  a: number;
+  b?: number;
+  /** Tô nổi dòng này (dòng của người đang xem) */
+  highlight?: boolean;
+};
+
+/** Huy hiệu thứ hạng: vàng, bạc, đồng cho ba hạng đầu; số thường cho các hạng sau. */
+export function RankBadge({ rank, className }: { rank: number | null; className?: string }) {
+  return (
+    <span
+      aria-label={rank ? `Hạng ${rank}` : "Chưa xếp hạng"}
+      className={cn(
+        "flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-bold tabular-nums",
+        rank === 1
+          ? "bg-gold text-navy ring-2 ring-gold/30"
+          : rank === 2
+            ? "bg-slate-300 text-slate-800"
+            : rank === 3
+              ? "bg-orange-300 text-orange-950"
+              : "bg-muted text-muted-foreground",
+        className,
+      )}
+    >
+      {rank ?? "–"}
+    </span>
+  );
+}
+
+/**
+ * Bảng xếp hạng có thanh ngang: mỗi dòng gồm huy hiệu thứ hạng, tên, con số chính và một hoặc hai thanh
+ * cùng thang đo (vd. doanh số và lợi nhuận). `series` là tên hai thanh, có thì in chú thích màu phía trên.
+ */
+export function RankBars({ rows, series }: { rows: RankRow[]; series?: [string, string] }) {
+  const max = Math.max(0, ...rows.flatMap((r) => [r.a, r.b ?? 0]));
+  const width = (v: number) => `${max > 0 ? (Math.max(0, v) / max) * 100 : 0}%`;
+  return (
+    <MotionConfig reducedMotion="user">
+      {series && (
+        <p className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {series.map((name, i) => (
+            <span key={name} className="flex items-center gap-1.5">
+              <span aria-hidden="true" className={cn("size-2.5 rounded-[3px]", SERIES[i])} />
+              {name}
+            </span>
+          ))}
+        </p>
+      )}
+      <ol className="space-y-1">
+        {rows.map((r) => (
+          <li
+            key={r.key}
+            className={cn(
+              "-mx-2 flex gap-3 rounded-lg px-2 py-2",
+              r.highlight && "bg-gold/10 ring-1 ring-gold/40",
+            )}
+          >
+            <RankBadge rank={r.rank} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline gap-2">
+                <span className={cn("min-w-0 truncate font-medium", !r.rank && "text-muted-foreground")}>
+                  {r.name}
+                </span>
+                {r.tag && (
+                  <span className="shrink-0 rounded-md bg-primary px-1.5 py-px text-[11px] font-semibold text-primary-foreground">
+                    {r.tag}
+                  </span>
+                )}
+                <span title={r.title} className="ml-auto shrink-0 font-semibold whitespace-nowrap">
+                  {r.text}
+                </span>
+              </div>
+              {(r.note || r.subtext) && (
+                <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
+                  <span className="min-w-0 truncate">{r.note}</span>
+                  {r.subtext && <span className="ml-auto shrink-0 whitespace-nowrap">{r.subtext}</span>}
+                </div>
+              )}
+              <div className="mt-1.5 space-y-1">
+                {[r.a, ...(r.b === undefined ? [] : [r.b])].map((v, i) => (
+                  <div key={i} className="h-1.5 rounded-full bg-muted">
+                    <motion.div
+                      className={cn("h-full rounded-full", SERIES[i], v > 0 && "min-w-1.5")}
+                      initial={{ width: 0 }}
+                      animate={{ width: width(v) }}
+                      transition={{ duration: 0.5, ease: "easeOut" }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </MotionConfig>
+  );
+}
+
 /** Mốc trên cùng của trục: số tròn gần nhất không nhỏ hơn giá trị lớn nhất. */
 export function niceTop(peak: number) {
   if (peak <= 0) return 1;

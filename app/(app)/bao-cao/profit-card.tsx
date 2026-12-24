@@ -1,29 +1,54 @@
 "use client";
 
 import { cn } from "cn";
+import { MonthColumns, type MonthPoint } from "@/components/app/charts";
 import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, money, month, num } from "@/lib/format";
 import { monthEconomics } from "@/lib/profit";
 import { useData } from "@/lib/store";
+import { StaffRanking } from "./staff-card";
 
 /** Số đơn liệt kê trước khi ghi "còn N đơn nữa". */
 const TOP = 8;
 
 const percent = (x: number) => `${(x * 100).toFixed(1).replace(".", ",")}%`;
 
-/** Doanh thu và lãi tạm tính của các đơn đặt hàng trong tháng, theo giá nhập tệ và tỷ giá. */
-export function ProfitSection({ ym }: { ym: string }) {
+/**
+ * Doanh số và lợi nhuận tạm tính của các đơn đặt hàng trong tháng, theo giá nhập tệ và tỷ giá: số tổng,
+ * xếp hạng nhân viên bán hàng, biểu đồ các tháng và lãi từng đơn. Chỉ dành cho người xem được giá nhập.
+ */
+export function ProfitSection({
+  ym,
+  months,
+  onSelect,
+}: {
+  ym: string;
+  /** Các tháng vẽ trên biểu đồ cột, cũ trước */
+  months: string[];
+  onSelect: (ym: string) => void;
+}) {
   const data = useData();
   const m = monthEconomics(data, ym);
   const ranked = [...m.counted].sort((a, b) => b.e.profit! - a.e.profit!);
   const lacking = m.waiting.cost + m.waiting.price + m.waiting.qty;
+  const trend: MonthPoint[] = months.map((x) => {
+    const e = x === ym ? m : monthEconomics(data, x);
+    return {
+      ym: x,
+      tick: `T${Number(x.slice(5, 7))}`,
+      label: month(x),
+      a: e.revenue,
+      b: e.profit,
+    };
+  });
 
   return (
     <>
-      <h2 className="mt-6 mb-1 font-semibold">Lãi tạm tính theo đơn đặt hàng</h2>
+      <h2 className="mt-6 mb-1 font-semibold">Doanh số và lợi nhuận theo đơn đặt hàng</h2>
       <p className="mb-2 text-sm text-muted-foreground">
         Các đơn đặt trong {month(ym)}: doanh thu theo giá bán, giá vốn theo giá nhập tệ nhân tỷ giá
-        của đơn, trừ chi phí khác.
+        của đơn, trừ chi phí khác. Lợi nhuận là số tạm tính.
       </p>
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border lg:grid-cols-4">
         {[
@@ -67,44 +92,95 @@ export function ProfitSection({ ym }: { ym: string }) {
         </p>
       </dl>
 
-      {ranked.length > 0 && (
-        <Card size="sm" className="mt-3">
+      <div className="mt-3 grid items-start gap-3 lg:grid-cols-2">
+        <Card size="sm">
           <CardContent>
-            <ul className="divide-y">
-              {ranked.slice(0, TOP).map(({ order, e }) => (
-                <li key={order.id} className="flex items-baseline gap-3 py-2">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{order.customer}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {[
-                        order.no,
-                        date(order.date),
-                        e.provisional && "tỷ giá chưa chốt",
-                        e.estimated && "số ký ước tính",
-                      ]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-right">
-                    <span className={cn("block font-medium", e.profit! < 0 && "text-destructive")}>
-                      {money(e.profit!)}
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
-                      {e.margin !== null ? percent(e.margin) : ""}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            {ranked.length > TOP && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                Còn {ranked.length - TOP} đơn nữa.
-              </p>
-            )}
+            <h3 className="mb-3 font-semibold">Xếp hạng nhân viên bán hàng</h3>
+            <StaffRanking ym={ym} profit />
           </CardContent>
         </Card>
-      )}
+        <Card size="sm">
+          <CardContent>
+            <Tabs defaultValue="months" className="gap-3">
+              <TabsList className="w-full group-data-horizontal/tabs:h-9">
+                <TabsTrigger value="months">Các tháng</TabsTrigger>
+                <TabsTrigger value="orders">Lãi từng đơn ({num(ranked.length)})</TabsTrigger>
+              </TabsList>
+              <TabsContent value="months">
+                <MonthColumns
+                  points={trend}
+                  series={["Doanh thu", "Lãi"]}
+                  selected={ym}
+                  onSelect={onSelect}
+                />
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Doanh thu và lãi tạm tính của các đơn đủ giá bán và giá nhập, theo tháng đặt hàng.
+                  Bấm vào một tháng để xem tháng đó.
+                </p>
+              </TabsContent>
+              <TabsContent value="orders">
+                {ranked.length === 0 ? (
+                  <p className="text-muted-foreground">
+                    {month(ym)} chưa có đơn nào đủ giá bán và giá nhập để tính lãi.
+                  </p>
+                ) : (
+                  <ul className="divide-y">
+                    {ranked.slice(0, TOP).map(({ order, e }) => (
+                      <li key={order.id} className="flex items-baseline gap-3 py-2">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{order.customer}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {[
+                              order.no,
+                              date(order.date),
+                              e.provisional && "tỷ giá chưa chốt",
+                              e.estimated && "số ký ước tính",
+                            ]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-right">
+                          <span
+                            className={cn("block font-medium", e.profit! < 0 && "text-destructive")}
+                          >
+                            {money(e.profit!)}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            {e.margin !== null ? percent(e.margin) : ""}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {ranked.length > TOP && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Còn {ranked.length - TOP} đơn nữa.
+                  </p>
+                )}
+              </TabsContent>
+            </Tabs>
+          </CardContent>
+        </Card>
+      </div>
+    </>
+  );
+}
+
+/** Xếp hạng doanh số theo nhân viên bán hàng, cho người không được xem giá nhập và lãi. */
+export function SalesSection({ ym }: { ym: string }) {
+  return (
+    <>
+      <h2 className="mt-6 mb-1 font-semibold">Doanh số theo nhân viên bán hàng</h2>
+      <p className="mb-2 text-sm text-muted-foreground">
+        Giá bán của các đơn đặt trong {month(ym)}, ghi cho người phụ trách đơn.
+      </p>
+      <Card size="sm" className="max-w-2xl">
+        <CardContent>
+          <StaffRanking ym={ym} profit={false} />
+        </CardContent>
+      </Card>
     </>
   );
 }

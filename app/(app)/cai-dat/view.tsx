@@ -19,6 +19,7 @@ import {
   savePhotos,
 } from "@/lib/photos";
 import { emptyData, sampleData } from "@/lib/sample";
+import { useStaff } from "@/lib/staff";
 import { attempt, isData, replaceData, upgrade, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Data } from "@/lib/types";
@@ -48,6 +49,8 @@ const BANK_OPTIONS = [
 export function SettingsView() {
   const data = useData();
   const readOnly = useReadOnly();
+  // Đơn mẫu được chia cho các tài khoản Bán hàng đang có, để bảng xếp hạng bán hàng có số liệu.
+  const sellers = (useStaff() ?? []).filter((s) => s.active && s.role === "sales").map((s) => s.id);
   const [form, setForm] = useState(data.settings);
   const [bank, setBank] = useState({
     bin: data.settings.bankBin,
@@ -510,10 +513,14 @@ export function SettingsView() {
                     onClick={() =>
                       ask({
                         title: "Nạp lại dữ liệu mẫu?",
-                        body: "Sổ đang mở sẽ bị thay bằng dữ liệu mẫu. Thông tin cơ sở được giữ lại.",
+                        body: `Sổ đang mở sẽ bị thay bằng dữ liệu mẫu. Thông tin cơ sở được giữ lại. ${
+                          sellers.length
+                            ? "Đơn mẫu được chia cho các tài khoản Bán hàng đang có."
+                            : "Chưa có tài khoản Bán hàng nào nên đơn mẫu để ở Chưa giao."
+                        }`,
                         action: "Nạp dữ liệu mẫu",
                         done: "Đã nạp dữ liệu mẫu.",
-                        next: () => ({ ...sampleData(), settings: data.settings }),
+                        next: () => ({ ...sampleData(sellers), settings: data.settings }),
                       })
                     }
                   >

@@ -5,9 +5,11 @@ import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { ArrowRightIcon, PlusIcon } from "lucide-react";
 import { useCanSee, useReadOnly } from "@/components/app/access";
+import { STAGE_TONE, StageDot } from "@/components/app/stage";
 import { Button } from "@/components/ui/button";
 import { date, money } from "@/lib/format";
 import {
+  awaitingPayment,
   heldRolls,
   isWaiting,
   movedAt,
@@ -46,6 +48,7 @@ export function Board({
   const stockNote = (o: Order) => {
     const held = heldRolls(data, o.id).length;
     if (held) return `Trong kho ${held} cây`;
+    if (awaitingPayment(data, o)) return "Đã xuất hàng";
     return isWaiting(o) && orderReady(data, o) ? "Kho có sẵn" : undefined;
   };
   // Nhắc kế toán chốt giá nhập: chỉ người xem được Nhà cung cấp thấy.
@@ -62,7 +65,7 @@ export function Board({
       <div
         ref={board}
         className={cn(
-          "-mx-4 flex h-[calc(100dvh-12.25rem-env(safe-area-inset-top))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
+          "-mx-4 flex h-[calc(100dvh-11.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
           !drag && "max-md:snap-x max-md:snap-mandatory",
         )}
       >
@@ -77,14 +80,24 @@ export function Board({
               data-stage={stage.id}
               aria-label={stage.label}
               className={cn(
-                "flex w-[82vw] max-w-80 shrink-0 snap-center flex-col rounded-xl bg-secondary/70 md:w-auto md:max-w-none md:min-w-68 md:flex-1 md:basis-0",
+                "flex w-[82vw] max-w-80 shrink-0 snap-center flex-col rounded-xl border-t-4 bg-secondary/70 md:w-auto md:max-w-none md:min-w-68 md:flex-1 md:basis-0",
+                STAGE_TONE[stage.id].bar,
                 drag && over === stage.id && "bg-secondary ring-2 ring-primary ring-inset",
               )}
             >
-              <header className="flex items-center gap-2 py-2 pr-2 pl-4">
+              <header className="flex items-center gap-2 py-1.5 pr-2 pl-3.5">
+                <StageDot stage={stage.id} />
                 <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{stage.label}</h2>
-                <span className="text-sm text-muted-foreground">{cards.length}</span>
-                {!readOnly && (
+                <span
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
+                    STAGE_TONE[stage.id].badge,
+                  )}
+                >
+                  {cards.length}
+                </span>
+                {/* Đơn mới chưa thể Hoàn thành nên cột này không có nút thêm. */}
+                {!readOnly && stage.id !== "done" && (
                   <Button
                     variant="ghost"
                     size="icon-lg"

@@ -1,4 +1,4 @@
-import { billed, findProduct, heldRolls, orderFx, orderReady } from "./orders";
+import { awaitingPayment, billed, findProduct, heldRolls, orderFx, orderReady } from "./orders";
 import type { Data, Order, OrderLine } from "./types";
 
 /**
@@ -8,6 +8,8 @@ import type { Data, Order, OrderLine } from "./types";
 export function costPending(d: Data, o: Order): "cost" | "fx" | null {
   if (!["reported", "gathered", "arrived"].includes(o.stage)) return null;
   if (heldRolls(d, o.id).length === 0 && orderReady(d, o)) return null;
+  // Đơn lấy hàng trong kho đã xuất xong, chỉ còn chờ khách trả tiền.
+  if (o.supplierId === null && awaitingPayment(d, o)) return null;
   if (o.supplierId === null || o.lines.some((l) => l.cost <= 0)) return "cost";
   if (o.stage === "arrived" && !o.fxFinal && o.lines.some((l) => l.costCny > 0)) return "fx";
   return null;
@@ -123,3 +125,67 @@ export function monthEconomics(d: Data, ym: string) {
     provisional: counted.filter((r) => r.e.provisional).length,
   };
 }
+
+/** Doanh số và lãi các đơn của một người phụ trách trong một tháng. */
+export type StaffSales = {
+  /** Tài khoản phụ trách; null = các đơn chưa giao cho ai */
+  staffId: number | null;
+  /** Số đơn đặt trong tháng */
+  orders: number;
+  /** Doanh số: tổng giá bán của các đơn đã tính được */
+  revenue: number;
+  /** Số đơn chưa tính được doanh số vì thiếu giá bán hoặc số lượng */
+  unpriced: number;
+  /** Số đơn mà doanh số dùng số ký ước tính (đặt theo cây, hàng chưa về để cân) */
+  estimated: number;
+  /** Lãi tạm tính của các đơn đủ giá bán và giá nhập */
+  profit: number;
+  /** Doanh thu của riêng các đơn đã tính được lãi, để ra tỷ lệ lãi */
+  costed: number;
+  /** Số đơn đã tính được lãi */
+  counted: number;
+};
+
+/**
+ * Doanh số và lãi theo người phụ trách đơn, cho các đơn đặt trong tháng `ym` ("YYYY-MM"), doanh số cao
+ * trước; dòng "chưa giao cho ai" luôn đứng cuối. Cùng cách tính với `monthEconomics`.
+ */
+export function staffSales(d: Data, ym: string): StaffSales[] {
+  const map = new Map<number | null, StaffSales>();
+  for (const o of d.orders) {
+    if (!o.date.startsWith(ym)) continue;
+    const e = orderEconomics(d, o);
+    const row = map.get(o.staffId) ?? {
+      staffId: o.staffId,
+      orders: 0,
+      revenue: 0,
+      unpriced: 0,
+      estimated: 0,
+      profit: 0,
+      costed: 0,
+      counted: 0,
+    };
+    row.orders++;
+    if (e.revenue === null) row.unpriced++;
+    else {
+      row.revenue += e.revenue;
+      if (e.estimated) row.estimated++;
+    }
+    if (e.profit !== null) {
+      row.profit += e.profit;
+      row.costed += e.revenue ?? 0;
+      row.counted++;
+    }
+    map.set(o.staffId, row);
+  }
+  return [...map.values()].sort(
+    (a, b) =>
+      Number(a.staffId === null) - Number(b.staffId === null) ||
+      b.revenue - a.revenue ||
+      b.profit - a.profit,
+  );
+}
+
+/** Bỏ phần lãi khỏi số liệu gửi cho người không được xem giá nhập. */
+export const withoutProfit = (rows: StaffSales[]): StaffSales[] =>
+  rows.map((r) => ({ ...r, profit: 0, costed: 0, counted: 0 }));

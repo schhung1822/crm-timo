@@ -4,7 +4,8 @@ import { useState } from "react";
 import { cn } from "cn";
 import { useReadOnly } from "@/components/app/access";
 import { useOrderStaff } from "@/lib/staff";
-import { Empty, Pager, Picker } from "@/components/app/bits";
+import { Empty, Pager } from "@/components/app/bits";
+import { StageDot, StagePicker } from "@/components/app/stage";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, money } from "@/lib/format";
 import { orderLineText, orderTotal, STAGES } from "@/lib/orders";
@@ -49,6 +50,7 @@ export function OrderTable({
           <TabsList className="group-data-horizontal/tabs:h-10">
             {[{ id: "all" as const, label: "Tất cả" }, ...STAGES].map((s) => (
               <TabsTrigger key={s.id} value={s.id} className="px-3">
+                {s.id !== "all" && <StageDot stage={s.id} />}
                 {s.label}
                 <span className="text-muted-foreground">
                   {s.id === "all" ? orders.length : orders.filter((o) => o.stage === s.id).length}
@@ -132,10 +134,9 @@ export function OrderTable({
                   </span>
                 </span>
                 <div className="relative z-1 max-lg:order-2 max-lg:col-span-3">
-                  <Picker
+                  <StagePicker
                     label={`Trạng thái của ${o.no}`}
                     value={o.stage}
-                    options={STAGES.map((s) => ({ value: s.id, label: s.label }))}
                     onChange={(to) => onMove(o.id, to)}
                     disabled={readOnly}
                   />

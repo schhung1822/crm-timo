@@ -26,17 +26,20 @@ export type Group = {
   unit: Unit;
   per: "kg" | "m";
   price: number;
-  /** Giá chưa do người dùng gõ tay, nên được thay bằng giá lần trước của khách */
+  /**
+   * Giá do form tự điền chứ chưa do người dùng chỉnh, nên được điền lại khi đổi mã, màu, đơn vị
+   * hay khách
+   */
   auto: boolean;
   /**
-   * Mã đơn hoặc phiếu mà giá đang điền được lấy từ đó, hoặc `FABRIC_PRICE` khi lấy từ
-   * Bảng thông tin vải; null khi không phải giá tự điền
+   * Nguồn của giá tự điền: `FABRIC_PRICE` khi lấy theo Bảng thông tin vải, hoặc mã đơn hay phiếu
+   * lần trước của khách khi bảng chưa có giá; null khi không phải giá tự điền
    */
   from: string | null;
   colors: ColorRow[];
 };
 
-/** Giá trị của `Group.from` khi giá tự điền là giá bán tham khảo trong Bảng thông tin vải. */
+/** Giá trị của `Group.from` khi giá tự điền là giá bán trong Bảng thông tin vải. */
 export const FABRIC_PRICE = "bang-vai";
 
 export const numberText =(n: number) => (n ? qtyNum(n) : "");

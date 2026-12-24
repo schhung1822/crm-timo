@@ -25,7 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { fold, money, num } from "@/lib/format";
-import { orderLineTotal, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "@/lib/orders";
+import { orderLineTotal, orderQr, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "@/lib/orders";
 import { downloadFile, shareFile, ZALO } from "@/lib/share";
 import { orderSlipImage } from "@/lib/slip-image";
 import { useOrderStaff } from "@/lib/staff";
@@ -45,6 +45,7 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
   const seller = useOrderStaff()(order);
   const customer = data.customers.find((c) => c.id === order.customerId);
   const total = orderTotal(order);
+  const qr = orderQr(order);
   const blanks = Math.max(0, SLIP_ROWS - order.lines.length);
 
   return (
@@ -146,11 +147,8 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
         </p>
       )}
 
-      {/* Số tiền trên mã QR: tiền cọc, không cọc thì tổng tiền nếu đã tính được. */}
-      <PayQr
-        amount={order.deposit > 0 ? order.deposit : (total ?? 0)}
-        note={`${order.no} ${order.customer}`}
-      />
+      {/* Số tiền trên mã QR: đã có thành tiền thì là số còn lại sau khi trừ cọc, chưa có thì là tiền cọc. */}
+      {qr && <PayQr amount={qr.amount} label={qr.label} note={`${order.no} ${order.customer}`} />}
 
       <Signatures who={["Người nhận hàng", "Người bán hàng"]} hint={seller} />
     </article>

@@ -62,6 +62,7 @@ export function upgrade(old: Data): Data {
     p.weight ??= "";
     p.price ??= 0;
     p.per ??= "kg";
+    p.costCny ??= 0;
     p.prices ??= [];
     p.note ??= "";
   }

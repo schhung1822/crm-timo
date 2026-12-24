@@ -40,8 +40,6 @@ export type ReceiveTarget = { order: Order; move: boolean };
 
 type Line = {
   line: number;
-  fabric: string;
-  width: string;
   color: string;
   hex: string;
   weights: KgDraft;
@@ -88,8 +86,6 @@ function ReceiveForm({
   const [lines, setLines] = useState<Line[]>(() =>
     order.lines.map((l, i) => ({
       line: i,
-      fabric: "",
-      width: "",
       color: l.color,
       hex: hexOf(l.color) ?? "#8c9490",
       weights: { kgs: [], pending: "" },
@@ -98,7 +94,8 @@ function ReceiveForm({
   const patch = (i: number, next: Partial<Line>) =>
     setLines((all) => all.map((l) => (l.line === i ? { ...l, ...next } : l)));
   const kgs = lines.flatMap((l) => l.weights.kgs);
-  // Mã chưa có trong kho thì hỏi tên vải một lần, ở dòng đầu tiên của mã đó.
+  // Tên vải lấy theo Bảng thông tin vải, không hỏi ở đây. Mã chưa có trong bảng thì báo một lần,
+  // ở dòng đầu tiên của mã đó: nhập kho xong mã được thêm vào bảng, tên vải bổ sung sau.
   const isNew = (i: number) =>
     !findProduct(data, order.lines[i].product) &&
     order.lines.findIndex((l) => fold(l.product) === fold(order.lines[i].product)) === i;
@@ -171,13 +168,20 @@ function ReceiveForm({
           const ordered = order.lines[l.line];
           const all = [...before[l.line], ...l.weights.kgs];
           const unlisted = !!ordered.color.trim() && !findColor(data, ordered.color);
+          const fabric = findProduct(data, ordered.product);
+          const detail = [fabric?.fabric, fabric?.width && `khổ ${fabric.width}`]
+            .filter(Boolean)
+            .join(", ");
           return (
             <section key={l.line} className="flex flex-col gap-3 rounded-xl border p-3">
               <header className="flex items-center gap-2">
                 {ordered.color.trim() && <Swatch hex={l.hex} className="size-5" />}
-                <h3 className="min-w-0 font-semibold wrap-anywhere">
-                  {[ordered.product, ordered.color].filter(Boolean).join(", ")}
-                </h3>
+                <div className="min-w-0">
+                  <h3 className="font-semibold wrap-anywhere">
+                    {[ordered.product, ordered.color].filter(Boolean).join(", ")}
+                  </h3>
+                  {detail && <p className="text-muted-foreground wrap-anywhere">{detail}</p>}
+                </div>
               </header>
               {unlisted && !stocked && (
                 <p className="rounded-lg bg-warning-soft px-3 py-2 text-warning">
@@ -186,28 +190,10 @@ function ReceiveForm({
                 </p>
               )}
               {!stocked && isNew(l.line) && (
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-                  <Field label="Tên vải" hint="Mã này chưa có trong kho nên cần tên vải">
-                    {(id) => (
-                      <TextInput
-                        id={id}
-                        placeholder="Cotton 4 chiều"
-                        value={l.fabric}
-                        onChange={(e) => patch(l.line, { fabric: e.target.value })}
-                      />
-                    )}
-                  </Field>
-                  <Field label="Khổ vải">
-                    {(id) => (
-                      <TextInput
-                        id={id}
-                        placeholder="1m70"
-                        value={l.width}
-                        onChange={(e) => patch(l.line, { width: e.target.value })}
-                      />
-                    )}
-                  </Field>
-                </div>
+                <p className="text-muted-foreground">
+                  Mã này chưa có trong Bảng thông tin vải. Cứ nhập kho bình thường, mã sẽ được thêm
+                  vào bảng; tên vải, khổ và giá bán bổ sung sau ở đó.
+                </p>
               )}
               {!stocked && !ordered.color.trim() && (
                 <Field

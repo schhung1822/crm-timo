@@ -31,6 +31,7 @@ import { reloadData, useMaybeData, useSessionUser, useStoreStatus } from "@/lib/
 import logo from "@/public/img/logo/timo-logo-white.png";
 import { NoAccess, ReadOnlyBanner, ReadOnlyContext } from "./access";
 import { AccountButton, AccountDialog } from "./account";
+import { HeaderSlotContext } from "./header-slot";
 import { Toaster } from "./toaster";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
@@ -70,6 +71,12 @@ const officeFor = (owner: boolean, p: Permissions | undefined) => {
 /** Mục của menu đang mở: chính trang đó hoặc một trang con (ví dụ một tài liệu trong Tài liệu). */
 const isActive = (pathname: string, href: string) =>
   pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
+
+/** Tên trang đang mở, hiện trên thanh đầu điện thoại; trang con lấy mục khớp sát nhất. */
+const pageName = (pathname: string) =>
+  [...DAILY, ...OFFICE, ACCOUNTS, FABRICS]
+    .filter((i) => isActive(pathname, i.href))
+    .sort((a, b) => b.href.length - a.href.length)[0]?.label ?? "CRM TIMO";
 
 /** Ẩn khỏi menu những mục vai trò không được xem. Chưa biết quyền (đang tải) thì hiện đủ. */
 // Chưa biết quyền (phiên chưa tải xong) thì chưa hiện mục nào, để không loé ra mục sẽ bị ẩn.
@@ -128,6 +135,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [more, setMore] = useState(false);
   const [account, setAccount] = useState(false);
   const router = useRouter();
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const perms = user?.permissions;
   const daily = visible(DAILY, perms);
   const phone = visible(PHONE, perms);
@@ -151,8 +159,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </ReadOnlyContext.Provider>
     );
   const inOffice = extra.some((i) => isActive(pathname, i.href));
+  // Thanh dưới điện thoại: mục đang mở có viên vàng sau biểu tượng và chữ trắng đậm.
   const tab =
-    "flex flex-1 flex-col items-center gap-1 py-2 text-xs font-medium text-muted-foreground outline-none focus-visible:bg-muted";
+    "group flex min-w-0 flex-1 flex-col items-center gap-0.5 pt-1.5 pb-1 text-[0.6875rem] font-medium whitespace-nowrap text-white/75 outline-none";
+  const tabActive = "font-bold text-white";
+  const pill = (active: boolean) =>
+    cn(
+      "flex h-7 w-12 items-center justify-center rounded-full transition-colors group-focus-visible:ring-3 group-focus-visible:ring-white/70",
+      active && "bg-gold text-navy",
+    );
 
   return (
     <div className="md:grid md:grid-cols-[14rem_minmax(0,1fr)]">
@@ -175,38 +190,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <main className="w-full px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-28 md:px-8 md:pt-8 md:pb-12">
-          {data ? (
-            page
-          ) : status.status === "error" ? (
-            <LoadError message={status.error} />
-          ) : (
-            <Loading />
-          )}
+        <header className="sticky top-0 z-30 bg-primary pt-[env(safe-area-inset-top)] text-white md:hidden">
+          <div className="flex h-14 items-center gap-2 px-4">
+            <Image src={logo} alt="" width={28} height={28} className="size-7 shrink-0 rounded-md max-[22rem]:hidden" />
+            {/* Tiêu đề thật (h1) do từng trang đặt, ở đây chỉ để nhìn. */}
+            <p aria-hidden className="min-w-0 flex-1 truncate text-lg font-semibold max-[22rem]:text-base">
+              {pageName(pathname)}
+            </p>
+            <div
+              ref={setHeaderSlot}
+              className="flex shrink-0 items-center gap-2 [&_:focus-visible]:ring-white/70"
+            />
+          </div>
+        </header>
+
+        <main className="w-full px-4 pt-4 pb-28 md:px-8 md:pt-8 md:pb-12">
+          <HeaderSlotContext.Provider value={headerSlot}>
+            {data ? (
+              page
+            ) : status.status === "error" ? (
+              <LoadError message={status.error} />
+            ) : (
+              <Loading />
+            )}
+          </HeaderSlotContext.Provider>
         </main>
       </div>
 
       <nav
         aria-label="Chính"
-        className="fixed inset-x-0 bottom-0 z-40 flex border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex bg-primary pb-[env(safe-area-inset-bottom)] md:hidden"
       >
-        {phone.map((i) => (
-          <Link
-            key={i.href}
-            href={i.href}
-            aria-current={isActive(pathname, i.href) ? "page" : undefined}
-            className={cn(tab, isActive(pathname, i.href) && "text-primary")}
-          >
-            <i.icon className="size-5" />
-            {i.label}
-          </Link>
-        ))}
+        {phone.map((i) => {
+          const active = isActive(pathname, i.href);
+          return (
+            <Link
+              key={i.href}
+              href={i.href}
+              aria-current={active ? "page" : undefined}
+              className={cn(tab, active && tabActive)}
+            >
+              <span className={pill(active)}>
+                <i.icon className="size-5" />
+              </span>
+              {i.label}
+            </Link>
+          );
+        })}
         <button
           type="button"
           onClick={() => setMore(true)}
-          className={cn(tab, inOffice && "text-primary")}
+          aria-current={inOffice ? "true" : undefined}
+          className={cn(tab, inOffice && tabActive)}
         >
-          <EllipsisIcon className="size-5" />
+          <span className={pill(inOffice)}>
+            <EllipsisIcon className="size-5" />
+          </span>
           Thêm
         </button>
       </nav>

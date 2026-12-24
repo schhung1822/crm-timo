@@ -47,6 +47,7 @@ function subscribePhone(onChange: () => void) {
   return () => query.removeEventListener("change", onChange)
 }
 
+/** Màn hình điện thoại (hẹp hơn 768px): popup thành tấm trượt từ đáy lên. */
 function usePhone() {
   return React.useSyncExternalStore(
     subscribePhone,
@@ -212,4 +213,5 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  usePhone,
 }
