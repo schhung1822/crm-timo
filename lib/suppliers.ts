@@ -24,6 +24,8 @@ export function deleteSupplier(d: Data, id: number) {
     d.orders.some((o) => o.supplierId === id) || d.payments.some((p) => p.supplierId === id);
   need(!used, "Nhà cung cấp đã có đơn hoặc đã trả tiền nên không xoá được.");
   d.suppliers = d.suppliers.filter((s) => s.id !== id);
+  // Mã vải đang ghi nhà cung cấp này thì chỉ mất lựa chọn đó.
+  for (const p of d.products) if (p.supplierId === id) p.supplierId = null;
 }
 
 export function createPayment(d: Data, input: Omit<Payment, "id" | "no">) {

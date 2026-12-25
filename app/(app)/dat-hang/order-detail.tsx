@@ -114,6 +114,12 @@ export function OrderDetail({
   // Đã xuất hết hàng đang giữ: việc còn lại là thu tiền, không nhắc xuất tiếp.
   const unpaid = awaitingPayment(data, o);
   const paid = paymentProofs(o);
+  // Ô ảnh ở đầu chỉ để nhắc việc còn thiếu: chụp xong thì ảnh nằm ở Nhật ký và ô biến mất.
+  // Ba bước Báo đơn, Đã gom, Đã về chờ thanh toán có ảnh xác minh của bước, không bắt buộc. Ảnh xác minh
+  // thanh toán thì đính trong hộp hỏi lúc chuyển sang Hoàn thành; ở đây chỉ còn ô bổ sung cho đơn đã hoàn
+  // thành mà chưa có ảnh (đơn hoàn thành từ trước khi có quy định này).
+  const wantsProof = edit && needsProof(o.stage) && !proofPhotos(o, o.stage).length;
+  const wantsPayment = o.stage === "done" && paid.length === 0;
   const supplier = data.suppliers.find((s) => s.id === o.supplierId);
   const payable = orderPayable(data, o);
   const customer = data.customers.find((c) => c.id === o.customerId);
@@ -181,46 +187,46 @@ export function OrderDetail({
             )}
             <LabelChips ids={o.labels} />
             {who && <p className="text-muted-foreground">Người phụ trách: {who}</p>}
+            {open && !unpaid && paid.length > 0 && (
+              <p className="text-muted-foreground">
+                Đã có ảnh xác minh thanh toán, xem ở Nhật ký bên dưới.
+              </p>
+            )}
           </div>
 
-          {needsProof(o.stage) && (
+          {wantsProof && (
             <section className="flex flex-col gap-3 rounded-xl border p-3">
               <div>
                 <h3 className="font-semibold">Ảnh xác minh</h3>
                 <p className="text-muted-foreground">
-                  Cho bước “{stageLabel(o.stage)}”. Ảnh được ghi vào nhật ký.
+                  Cho bước “{stageLabel(o.stage)}”, không bắt buộc. Chụp xong ảnh nằm ở Nhật ký bên dưới.
                 </p>
               </div>
               <PhotoGallery
                 key={o.stage}
                 title={`${o.no}, ${stageLabel(o.stage)}`}
-                photos={proofPhotos(o, o.stage)}
-                onAdd={edit ? (d, ids) => addProof(d, o.id, o.stage, ids) : undefined}
-                onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
+                photos={[]}
+                onAdd={(d, ids) => addProof(d, o.id, o.stage, ids)}
               />
             </section>
           )}
 
-          {(o.stage === "arrived" || o.stage === "done" || held.length > 0 || paid.length > 0) && (
+          {wantsPayment && (
             <section className="flex flex-col gap-3 rounded-xl border p-3">
               <div>
-                <h3 className="font-semibold">Ảnh thanh toán của khách</h3>
+                <h3 className="font-semibold">Ảnh xác minh thanh toán</h3>
                 <p className="text-muted-foreground">
-                  {o.stage === "done"
-                    ? paid.length
-                      ? "Ảnh xác minh khách đã thanh toán."
-                      : "Đơn hoàn thành từ trước khi có quy định này nên chưa có ảnh."
-                    : paid.length
-                      ? "Đã có ảnh, chuyển được sang Hoàn thành."
-                      : "Cần có ảnh chuyển khoản hoặc biên nhận thì đơn mới sang Hoàn thành được."}
+                  Đơn hoàn thành từ trước khi có quy định này nên chưa có ảnh chuyển khoản hay biên nhận
+                  của khách.
                 </p>
               </div>
-              <PhotoGallery
-                title={`${o.no}, ảnh thanh toán`}
-                photos={paid}
-                onAdd={edit ? (d, ids) => addProof(d, o.id, "done", ids) : undefined}
-                onRemove={edit ? (d, id) => removeLogPhoto(d, o.id, id) : undefined}
-              />
+              {edit && (
+                <PhotoGallery
+                  title={`${o.no}, ảnh thanh toán`}
+                  photos={[]}
+                  onAdd={(d, ids) => addProof(d, o.id, "done", ids)}
+                />
+              )}
             </section>
           )}
 
@@ -519,7 +525,7 @@ export function OrderDetail({
                   </time>
                   <span className="min-w-0 flex-1 wrap-break-word">
                     {x.proof === "done"
-                      ? "Ảnh khách thanh toán"
+                      ? "Ảnh xác minh thanh toán"
                       : x.proof
                         ? `Ảnh xác minh “${stageLabel(x.proof)}”`
                       : !x.stage

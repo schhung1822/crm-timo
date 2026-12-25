@@ -161,7 +161,7 @@ export function SlipView() {
       made.done
         ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chuyển sang Hoàn thành.`
         : made.awaiting
-          ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chờ khách thanh toán: đính ảnh thanh toán ở đơn để hoàn thành.`
+          ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chờ khách thanh toán: khách trả tiền thì chuyển đơn sang Hoàn thành kèm ảnh xác minh thanh toán.`
           : `Đã tạo phiếu ${slip.no}.`,
     );
     setLines([]);

@@ -205,14 +205,14 @@ export function OrdersView() {
       {stillHeld > 0 && (
         <p role="note" className="rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning">
           Còn {stillHeld} cây đang giữ cho đơn này mà chưa xuất. Hoàn thành thì các cây đó trở về hàng
-          bán tự do. Nếu khách trả tiền trước khi lấy hàng, hãy huỷ và đính ảnh ở mục “Ảnh thanh toán
-          của khách” trong chi tiết đơn: xuất hết hàng thì đơn tự Hoàn thành.
+          bán tự do. Nếu khách trả tiền trước khi lấy hàng, hãy huỷ: xuất hàng cho khách xong rồi mới
+          chuyển sang Hoàn thành.
         </p>
       )}
       {paying ? (
         <div>
           <p className="mb-1.5 font-medium">
-            Ảnh khách thanh toán{" "}
+            Ảnh xác minh thanh toán{" "}
             <span className="font-normal text-muted-foreground">
               {mustProve ? "(bắt buộc)" : "(đơn đã có ảnh, thêm nếu cần)"}
             </span>

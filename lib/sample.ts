@@ -6,6 +6,7 @@ import { toISODate } from "./format";
 import {
   createOrder,
   createOrderSlip,
+  findProduct,
   moveOrder,
   orderCost,
   receiveOrder,
@@ -418,7 +419,7 @@ const COLORS: Record<string, string> = {
 };
 
 /** Dữ liệu mẫu hư cấu, dựng bằng chính các nghiệp vụ thật nên luôn khớp sổ. */
-/** Giá bán tham khảo kèm vài lần đổi giá và giá nhập tệ, để Bảng thông tin vải có sẵn số liệu. */
+/** Giá bán tham khảo kèm vài lần đổi giá, giá nhập tệ và nhà cung cấp, để Bảng thông tin vải có sẵn số liệu. */
 function addSamplePrices(d: Data) {
   const steps: Record<string, [days: number, price: number][]> = {
     "CT-210": [[120, 128_000], [45, 132_000], [9, 135_000]],
@@ -446,6 +447,13 @@ function addSamplePrices(d: Data) {
   // Giá nhập tệ mẫu: khoảng hai phần ba giá bán, làm tròn nửa tệ.
   for (const p of d.products)
     if (p.price > 0) p.costCny = Math.round(((p.price * 0.66) / d.settings.fxRate) * 2) / 2;
+  // Nhà cung cấp mẫu của từng mã vải: nơi đã đặt mã đó ở đơn gần nhất.
+  for (const o of d.orders)
+    if (o.supplierId !== null)
+      for (const l of o.lines) {
+        const p = findProduct(d, l.product);
+        if (p) p.supplierId = o.supplierId;
+      }
 }
 
 /**

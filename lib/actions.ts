@@ -27,6 +27,7 @@ export const newProduct = (
   price: 0,
   per: "kg",
   costCny: 0,
+  supplierId: null,
   prices: [],
   note: "",
   colors: [],

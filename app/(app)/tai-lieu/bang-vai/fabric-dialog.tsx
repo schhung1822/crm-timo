@@ -16,6 +16,7 @@ import {
 } from "@/components/app/bits";
 import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
 import { ColorPicker } from "@/components/app/color-picker";
+import { PartyCombobox, type PartyOption } from "@/components/app/party-combobox";
 import { addPhotos, PhotoDrafts, PhotoGallery } from "@/components/app/photo-gallery";
 import { Button } from "@/components/ui/button";
 import {
@@ -211,13 +212,16 @@ function FabricCard({ product: p }: { product: Product }) {
     ["Thành phần", p.composition],
     ["Giá bán tham khảo", p.price ? `${num(p.price)} đ/${p.per}` : ""],
   ];
-  // Giá nhập chỉ quản lý và kế toán thấy; vai trò khác không nhận được số này từ máy chủ.
+  // Giá nhập và nhà cung cấp chỉ quản lý và kế toán thấy; vai trò khác không nhận được từ máy chủ.
   if (seesCost)
-    facts.push([
-      "Giá nhập (tệ)",
-      p.costCny ? `¥${qtyNum(p.costCny)}/${p.per}` : "",
-      p.costCny && fx > 0 ? `khoảng ${num(Math.round(p.costCny * fx))} đ/${p.per}` : undefined,
-    ]);
+    facts.push(
+      [
+        "Giá nhập (tệ)",
+        p.costCny ? `¥${qtyNum(p.costCny)}/${p.per}` : "",
+        p.costCny && fx > 0 ? `khoảng ${num(Math.round(p.costCny * fx))} đ/${p.per}` : undefined,
+      ],
+      ["Nhà cung cấp", data.suppliers.find((s) => s.id === p.supplierId)?.name ?? ""],
+    );
   return (
     <>
       <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
@@ -292,6 +296,7 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
   const [cost, setCost] = useState(() => (product?.costCny ? qtyNum(product.costCny) : ""));
   const costCny = parseQty(cost);
   const fx = lastFxRate(data);
+  const suppliers: PartyOption[] = data.suppliers.map((s) => ({ ...s, detail: s.note }));
   const usage = useUsageText(product);
   const use = product ? fabricUsage(data, product) : null;
   const used = !!use && use.rolls + use.imports + use.slips + use.orders > 0;
@@ -309,7 +314,8 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
   const submit = () => {
     if (seesCost && Number.isNaN(costCny))
       return toast("Giá nhập chưa đúng. Gõ số tệ, ví dụ 25 hoặc 25,5.", "error");
-    // Người không thấy giá nhập thì gửi lại số đang có (0); máy chủ giữ nguyên giá nhập trong sổ.
+    // Người không thấy giá nhập và nhà cung cấp thì gửi lại thứ đang có (0 và chưa chọn); máy chủ giữ nguyên
+    // hai giá trị trong sổ.
     const input = { ...form, costCny: seesCost ? costCny : (product?.costCny ?? 0) };
     const saved = attempt((d) => saveFabric(d, product?.id ?? null, input, author));
     if (!saved) return;
@@ -408,31 +414,46 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
             </Field>
           </div>
           {seesCost && (
-            <Field
-              label={`Giá nhập (¥/${form.per})`}
-              hint={
-                <>
-                  {costCny > 0 && fx > 0 && (
-                    <span className="text-primary">
-                      Khoảng {num(Math.round(costCny * fx))} đ/{form.per} theo tỷ giá {num(fx)} đ/¥.{" "}
-                    </span>
+            <div className="flex flex-col gap-1.5">
+              <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+                <Field label={`Giá nhập (¥/${form.per})`}>
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      inputMode="decimal"
+                      placeholder="0"
+                      className="text-right"
+                      value={cost}
+                      onChange={(e) => setCost(e.target.value)}
+                    />
                   )}
-                  Nhập bằng tệ. Chỉ quản lý và kế toán thấy giá này, không có trong tệp PDF gửi
-                  khách.
-                </>
-              }
-            >
-              {(id) => (
-                <TextInput
-                  id={id}
-                  inputMode="decimal"
-                  placeholder="0"
-                  className="text-right sm:max-w-40"
-                  value={cost}
-                  onChange={(e) => setCost(e.target.value)}
-                />
-              )}
-            </Field>
+                </Field>
+                <Field label="Nhà cung cấp">
+                  {(id) => (
+                    <PartyCombobox
+                      id={id}
+                      items={suppliers}
+                      value={form.supplierId}
+                      onChange={(supplierId) => set({ supplierId })}
+                      onCreate={() =>
+                        toast("Hãy thêm nhà cung cấp mới ở mục Nhà cung cấp trước.", "error")
+                      }
+                      createLabel="Thêm nhà cung cấp mới"
+                      placeholder="Gõ tên để tìm"
+                    />
+                  )}
+                </Field>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {costCny > 0 && fx > 0 && (
+                  <span className="text-primary">
+                    Khoảng {num(Math.round(costCny * fx))} đ/{form.per} theo tỷ giá {num(fx)} đ/¥.{" "}
+                  </span>
+                )}
+                Giá nhập ghi bằng tệ. Chỉ quản lý và kế toán thấy giá nhập và nhà cung cấp, không có
+                trong tệp PDF gửi khách.
+              </p>
+            </div>
           )}
           <Field label="Thành phần">
             {(id) => (

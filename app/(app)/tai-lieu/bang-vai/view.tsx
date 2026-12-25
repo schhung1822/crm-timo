@@ -12,6 +12,7 @@ import { fabricUsage } from "@/lib/fabrics";
 import { date, kg, matches, num, toISODate } from "@/lib/format";
 import { qtyNum } from "@/lib/orders";
 import { useData } from "@/lib/store";
+import type { Product } from "@/lib/types";
 import { Crumbs } from "../crumbs";
 import { FabricDialog, type FabricTarget } from "./fabric-dialog";
 import { PaletteTab } from "./palette";
@@ -40,8 +41,20 @@ export function FabricsView() {
   const rows = [...data.products]
     .sort((a, b) => a.code.localeCompare(b.code, "vi", { numeric: true }))
     .map((product) => ({ product, use: fabricUsage(data, product) }));
+  // Nhà cung cấp của mã vải chỉ quản lý và kế toán thấy (vai trò khác nhận về chưa chọn), nên tìm theo tên
+  // nhà cung cấp cũng chỉ ra kết quả với họ.
+  const supplierName = (p: Product) =>
+    (seesCost && data.suppliers.find((s) => s.id === p.supplierId)?.name) || "";
   const shown = rows.filter(({ product: p }) =>
-    matches(query, p.code, p.fabric, p.composition, p.note, ...p.colors.map((c) => c.name)),
+    matches(
+      query,
+      p.code,
+      p.fabric,
+      p.composition,
+      p.note,
+      supplierName(p),
+      ...p.colors.map((c) => c.name),
+    ),
   );
 
   // Tải về và gửi đi là tệp PDF của cả bảng (không theo ô tìm kiếm), dựng sẵn và dựng lại khi bảng đổi.
@@ -144,6 +157,12 @@ export function FabricsView() {
                         {p.composition && (
                           <span className="block text-sm text-muted-foreground">
                             {p.composition}
+                          </span>
+                        )}
+                        {/* Nhà cung cấp: chỉ quản lý và kế toán thấy. */}
+                        {supplierName(p) && (
+                          <span className="block text-sm text-muted-foreground">
+                            Nhà cung cấp: {supplierName(p)}
                           </span>
                         )}
                         {use.stockRolls > 0 && (

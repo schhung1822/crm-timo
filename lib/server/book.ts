@@ -103,6 +103,7 @@ const TABLES: Table[] = [
       col("price", DBL),
       col("per", TXT),
       col("cost_cny", DBL),
+      col("supplier_id", INT),
       col("note", TXT),
       col("photos", TXTS),
     ],
@@ -372,7 +373,10 @@ const upsertSql = (table: string, cols: Col[]) =>
  * code lên máy chủ ngay khi đẩy, còn `npm run db:migrate` thì người quản trị tự chạy. Thiếu cột nào thì
  * đọc và ghi bỏ qua cột đó, thay vì cả sổ không mở được.
  */
-const OPTIONAL: Record<string, string[]> = { order_log: ["author_id", "mentions"] };
+const OPTIONAL: Record<string, string[]> = {
+  order_log: ["author_id", "mentions"],
+  products: ["supplier_id"],
+};
 const RECHECK_MS = 60_000;
 let missing: { at: number; cols: Set<string> } | null = null;
 
@@ -404,10 +408,13 @@ const live = (table: string, cols: Col[], gone: Set<string>) =>
 // ---------------------------------------------------------------------------
 
 async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
-  const roots: Row[] = (
-    await db.query(`SELECT ${t.cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
-  ).rows;
   const gone = await missingCols(db);
+  const cols = live(t.table, t.cols, gone);
+  const roots: Row[] = (
+    await db.query(`SELECT ${cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
+  ).rows;
+  // Cột chưa có trong cơ sở dữ liệu thì trường đó là null, để máy khách luôn nhận đủ trường.
+  for (const c of t.cols) if (!cols.includes(c)) for (const e of roots) e[c.k] = null;
   for (const ch of t.children) {
     const { rows } = await db.query(
       `SELECT ${q(ch.fk)} AS "__parent", ${live(ch.table, ch.cols, gone).map(pick).join(", ")} FROM ${q(ch.table)} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
@@ -509,8 +516,12 @@ export async function loadBook(
       for (const t of TABLES) data[t.key] = await readTable(db, t);
       data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, role)) : [];
       if (staffId !== null) data.orders = (data.orders as Order[]).filter((o) => o.staffId === staffId);
-      // Giá nhập tệ của mã vải không rời máy chủ với vai trò không được xem.
-      if (!seesFabricCost(role)) for (const p of data.products as Product[]) p.costCny = 0;
+      // Giá nhập tệ và nhà cung cấp của mã vải không rời máy chủ với vai trò không được xem.
+      if (!seesFabricCost(role))
+        for (const p of data.products as Product[]) {
+          p.costCny = 0;
+          p.supplierId = null;
+        }
       return { rev: state.rev as number, data: data as Data };
     },
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
@@ -581,18 +592,25 @@ export function parseCommit(x: unknown): Commit {
 }
 
 /**
- * Người không được xem giá nhập tệ của mã vải nhận về số 0 (xem `loadBook`), nên khi họ lưu một mã vải
- * thì lấy lại giá nhập đang có trong sổ thay cho số họ gửi lên. Bản trình duyệt cũ chưa biết trường này
- * (không gửi số nào) cũng được xử lý như vậy.
+ * Người không được xem giá nhập tệ và nhà cung cấp của mã vải nhận về 0 và null (xem `loadBook`), nên khi họ
+ * lưu một mã vải thì lấy lại hai giá trị đang có trong sổ thay cho thứ họ gửi lên. Bản trình duyệt cũ chưa
+ * biết trường nào (không gửi trường đó) thì trường ấy cũng được xử lý như vậy.
  */
-async function keepCost(db: PoolClient, upsert: Row[], always: boolean) {
-  const blind = upsert.filter((e) => always || typeof e.costCny !== "number");
+async function keepPrivate(db: PoolClient, upsert: Row[], always: boolean, gone: Set<string>) {
+  const noCost = (e: Row) => always || typeof e.costCny !== "number";
+  const noSupplier = (e: Row) => always || e.supplierId === undefined;
+  const blind = upsert.filter((e) => noCost(e) || noSupplier(e));
   if (!blind.length) return;
-  const saved = await db.query("SELECT id, cost_cny FROM products WHERE id = ANY($1::int[])", [
+  const cols = live("products", [col("id", INT), col("cost_cny", DBL), col("supplier_id", INT)], gone);
+  const saved = await db.query(`SELECT ${names(cols)} FROM products WHERE id = ANY($1::int[])`, [
     blind.map((e) => e.id),
   ]);
-  const old = new Map<number, number>(saved.rows.map((r) => [r.id, r.cost_cny]));
-  for (const e of blind) e.costCny = old.get(e.id) ?? 0;
+  const old = new Map<number, Row>(saved.rows.map((r: Row) => [r.id, r]));
+  for (const e of blind) {
+    const was = old.get(e.id);
+    if (noCost(e)) e.costCny = was?.cost_cny ?? 0;
+    if (noSupplier(e)) e.supplierId = was?.supplier_id ?? null;
+  }
 }
 
 /**
@@ -601,7 +619,7 @@ async function keepCost(db: PoolClient, upsert: Row[], always: boolean) {
  */
 export async function commitBook(
   { base, meta, tables }: Commit,
-  /** Người lưu không được xem giá nhập tệ của mã vải: giữ nguyên số đang có trong sổ */
+  /** Người lưu không được xem giá nhập tệ và nhà cung cấp của mã vải: giữ nguyên thứ đang có trong sổ */
   { keepFabricCost = false } = {},
 ): Promise<number> {
   const conflict = async () => new HttpError(409, "Sổ vừa được lưu từ nơi khác.", { rev: await currentRev() });
@@ -639,8 +657,9 @@ export async function commitBook(
       if (change.remove.length)
         await db.query(`DELETE FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [change.remove]);
       if (!upsert.length) continue;
-      if (t.key === "products") await keepCost(db, upsert, keepFabricCost);
-      await db.query(upsertSql(t.table, t.cols), [JSON.stringify(upsert.map((e) => toRow(t.cols, e)))]);
+      if (t.key === "products") await keepPrivate(db, upsert, keepFabricCost, gone);
+      const own = live(t.table, t.cols, gone);
+      await db.query(upsertSql(t.table, own), [JSON.stringify(upsert.map((e) => toRow(own, e)))]);
       // Phần con của dòng đã sửa được ghi lại từ đầu.
       const ids = upsert.map((e) => e.id);
       for (const ch of [...t.children].reverse())
