@@ -1,7 +1,14 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { FileSpreadsheetIcon, TriangleAlertIcon, UploadIcon } from "lucide-react";
+import {
+  DownloadIcon,
+  FileSpreadsheetIcon,
+  InfoIcon,
+  LoaderCircleIcon,
+  TriangleAlertIcon,
+  UploadIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,31 +22,41 @@ import {
 import { saveBlob } from "@/lib/backup-file";
 import { readText } from "@/lib/csv";
 import { today } from "@/lib/format";
+import { useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import {
-  CSV_KINDS,
+  ALL_KINDS,
   csvCount,
   csvKind,
+  exportBook,
   exportCsv,
   importSheets,
+  isViewKind,
+  readBook,
   readSheet,
+  templateBook,
   templateCsv,
-  type CsvKind,
   type Sheet,
+  type SheetKind,
   type SheetResult,
 } from "@/lib/transfer";
+import { isExcelFile, readXlsx, toXlsx, XlsxError, type BookSheet } from "@/lib/xlsx";
 
-const UNIT: Record<CsvKind, string> = {
+const UNIT: Record<SheetKind, string> = {
   customers: "khách",
   suppliers: "nhà cung cấp",
   colors: "màu",
   fabrics: "mã vải",
   stock: "cây trong kho",
+  orders: "đơn",
+  orderLines: "dòng hàng",
 };
 
 /** Dòng lỗi hiện ra cho mỗi tệp; còn lại gộp thành một câu để hộp thoại không dài quá màn hình. */
 const MAX_ISSUES = 8;
+/** Tệp lớn hơn ngần này thì không đọc: tệp nhập sổ chỉ vài trăm KB. */
+const MAX_FILE = 30 * 1024 * 1024;
 
 const csvBlob = (text: string) => new Blob([text], { type: "text/csv;charset=utf-8" });
 
@@ -57,34 +74,60 @@ function summary(r: SheetResult) {
   return `${text[0].toUpperCase()}${text.slice(1)}.`;
 }
 
+const unreadable = (file: string, problem: string): Sheet => ({
+  file,
+  kind: null,
+  problem,
+  note: "",
+  ignored: [],
+  has: [],
+  rows: [],
+});
+
+/** Đọc một tệp người dùng chọn thành các bảng: tệp Excel cho mỗi trang tính một bảng, tệp CSV là một bảng. */
+async function readFile(f: File): Promise<Sheet[]> {
+  try {
+    if (f.size > MAX_FILE) return [unreadable(f.name, "Tệp quá lớn để đọc.")];
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (isExcelFile(f.name, bytes)) return readBook(f.name, await readXlsx(bytes));
+    return [readSheet(f.name, await readText(f))];
+  } catch (e) {
+    return [unreadable(f.name, e instanceof XlsxError ? e.message : "Không đọc được tệp này.")];
+  }
+}
+
 /**
- * Nhập và xuất sổ bằng tệp CSV, cho người quen làm việc trên Excel (lib/transfer.ts). Chọn tệp xong thì chạy
- * thử trên một bản sao của sổ để hiện kết quả; chỉ ghi vào sổ thật khi người dùng đồng ý và không tệp nào
- * còn dòng lỗi.
+ * Nhập và xuất sổ bằng tệp Excel hoặc CSV, cho người quen làm việc trên Excel (lib/transfer.ts). Tệp Excel gom
+ * mọi loại dữ liệu vào một tệp, mỗi loại một trang tính; tệp CSV thì mỗi loại một tệp. Chọn tệp xong thì chạy
+ * thử trên một bản sao của sổ để hiện kết quả; chỉ ghi vào sổ thật khi người dùng đồng ý và không tệp nào còn
+ * dòng lỗi.
  */
 export function CsvSection() {
   const data = useData();
   const author = useSessionUser()?.displayName ?? "";
+  // Tên người phụ trách ghi vào bảng đơn đặt hàng.
+  const staff = useStaff();
   const input = useRef<HTMLInputElement>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [open, setOpen] = useState(false);
+  /** Tên tệp Excel đang được tạo; rỗng là không tạo */
+  const [making, setMaking] = useState("");
+
+  const saveBook = async (sheets: BookSheet[], name: string) => {
+    setMaking(name);
+    try {
+      saveBlob(await toXlsx(sheets), name);
+    } catch {
+      toast("Không tạo được tệp Excel. Hãy thử xuất từng loại bằng tệp CSV.", "error");
+    } finally {
+      setMaking("");
+    }
+  };
+  const TEMPLATE = "tep-mau-crm-timo.xlsx";
+  const EXPORT = `crm-timo-du-lieu-${today()}.xlsx`;
 
   const pick = async (files: File[]) => {
-    const sheets: Sheet[] = [];
-    for (const f of files) {
-      try {
-        sheets.push(readSheet(f.name, await readText(f)));
-      } catch {
-        sheets.push({
-          file: f.name,
-          kind: null,
-          problem: "Không đọc được tệp này.",
-          ignored: [],
-          has: [],
-          rows: [],
-        });
-      }
-    }
+    const sheets = (await Promise.all(files.map(readFile))).flat();
     try {
       setReview({ sheets, results: importSheets(structuredClone(data), sheets, author) });
       setOpen(true);
@@ -94,6 +137,7 @@ export function CsvSection() {
   };
 
   const unread = review?.sheets.filter((s) => s.problem) ?? [];
+  const skipped = review?.sheets.filter((s) => !s.problem && s.note) ?? [];
   const results = review?.results ?? [];
   const blocked = unread.length > 0 || results.some((r) => r.issues.length > 0);
   const changes = results.reduce((n, r) => n + r.added + r.updated, 0);
@@ -111,20 +155,62 @@ export function CsvSection() {
     setOpen(false);
     const added = done.reduce((n, r) => n + r.added, 0);
     const updated = done.reduce((n, r) => n + r.updated, 0);
-    toast(`Đã nhập từ tệp CSV: thêm ${added}, cập nhật ${updated} dòng.`);
+    toast(`Đã nhập từ tệp: thêm ${added}, cập nhật ${updated} dòng.`);
   };
 
   return (
     <div className="flex flex-col gap-3 border-t pt-5">
       <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-semibold">Nhập và xuất bằng tệp CSV (Excel)</h3>
+        <h3 className="text-sm font-semibold">Nhập và xuất bằng Excel hoặc CSV</h3>
         <p className="text-sm text-muted-foreground">
-          Mỗi loại dữ liệu một tệp, mở bằng Excel hoặc Google Sheets. Tải tệp mẫu, giữ nguyên dòng tiêu đề,
-          điền mỗi dòng một mục rồi bấm Nhập từ tệp CSV. Dòng ví dụ trong tệp mẫu được bỏ qua khi nhập.
+          Tệp Excel gom mọi loại dữ liệu vào một tệp, mỗi loại một trang tính. Tải tệp mẫu, giữ nguyên dòng
+          tiêu đề, điền mỗi dòng một mục rồi bấm Nhập từ tệp. Dòng ví dụ trong tệp mẫu được bỏ qua khi nhập.
         </p>
       </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="outline"
+          className="h-10"
+          disabled={!!making}
+          onClick={() => void saveBook(templateBook(), TEMPLATE)}
+        >
+          {making === TEMPLATE ? <LoaderCircleIcon className="animate-spin" /> : <FileSpreadsheetIcon />}
+          Tệp Excel mẫu
+        </Button>
+        <Button
+          variant="outline"
+          className="h-10"
+          disabled={!!making}
+          onClick={() => void saveBook(exportBook(data, staff), EXPORT)}
+        >
+          {making === EXPORT ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}
+          Xuất tất cả ra Excel
+        </Button>
+        <Button variant="outline" className="h-10" onClick={() => input.current?.click()}>
+          <UploadIcon />
+          Nhập từ tệp Excel hoặc CSV
+        </Button>
+        <input
+          ref={input}
+          type="file"
+          accept=".xlsx,.xlsm,.xls,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain"
+          multiple
+          aria-label="Chọn tệp Excel hoặc CSV"
+          className="hidden"
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = "";
+            if (files.length) void pick(files);
+          }}
+        />
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Chọn được nhiều tệp một lượt. Số lẻ gõ dấu chấm hay dấu phẩy đều nhận; ngày ghi kiểu 25/12/2026.
+      </p>
+
+      <p className="text-sm font-medium">Hoặc từng loại riêng bằng tệp CSV</p>
       <ul className="divide-y rounded-lg border">
-        {CSV_KINDS.map((k) => (
+        {ALL_KINDS.map((k) => (
           <li key={k.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
             <div className="min-w-40 flex-1">
               <p className="text-sm font-medium">
@@ -136,69 +222,55 @@ export function CsvSection() {
               <p className="text-sm text-muted-foreground">{k.hint}</p>
             </div>
             <div className="flex gap-2">
+              {!isViewKind(k.key) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8"
+                  aria-label={`Tệp CSV mẫu ${k.label}`}
+                  onClick={() => {
+                    if (!isViewKind(k.key)) saveBlob(csvBlob(templateCsv(k.key)), `tep-mau-${k.file}.csv`);
+                  }}
+                >
+                  Mẫu CSV
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
                 className="h-8"
-                onClick={() => saveBlob(csvBlob(templateCsv(k.key)), `tep-mau-${k.file}.csv`)}
+                aria-label={`Xuất ${k.label} ra CSV`}
+                onClick={() => saveBlob(csvBlob(exportCsv(data, k.key, staff)), `${k.file}-${today()}.csv`)}
               >
-                Tệp mẫu
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                aria-label={`Xuất ${k.label}`}
-                onClick={() => saveBlob(csvBlob(exportCsv(data, k.key)), `${k.file}-${today()}.csv`)}
-              >
-                Xuất
+                Xuất CSV
               </Button>
             </div>
           </li>
         ))}
       </ul>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Button variant="outline" className="h-10" onClick={() => input.current?.click()}>
-          <UploadIcon />
-          Nhập từ tệp CSV
-        </Button>
-        <p className="text-sm text-muted-foreground">
-          Chọn được nhiều tệp một lượt. Số lẻ gõ dấu chấm hay dấu phẩy đều nhận; ngày ghi kiểu 25/12/2026.
-        </p>
-        <input
-          ref={input}
-          type="file"
-          accept=".csv,.txt,text/csv,text/plain"
-          multiple
-          aria-label="Chọn tệp CSV"
-          className="hidden"
-          onChange={(e) => {
-            const files = [...(e.target.files ?? [])];
-            e.target.value = "";
-            if (files.length) void pick(files);
-          }}
-        />
-      </div>
       <p className="text-sm text-muted-foreground">
-        Đơn đặt hàng, phiếu xuất và công nợ phát sinh không nhập bằng CSV; chúng nằm trong bản sao lưu.
+        Đơn đặt hàng chỉ xuất để xem và đối chiếu. Muốn chuyển cả đơn, phiếu xuất và công nợ sang sổ khác
+        thì dùng bản sao lưu ở trên.
       </p>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent showCloseButton={false} className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>Nhập dữ liệu từ tệp CSV</DialogTitle>
+            <DialogTitle>Nhập dữ liệu từ tệp</DialogTitle>
             <DialogDescription>
               {blocked
                 ? "Còn tệp hoặc dòng chưa hợp lệ nên chưa nhập gì vào sổ. Sửa trong tệp rồi chọn lại."
                 : changes
                   ? "Xem lại trước khi nhập. Bấm Nhập vào sổ thì các dòng dưới đây mới được ghi."
-                  : "Các tệp này không có gì khác với sổ đang có."}
+                  : results.length
+                    ? "Các tệp này không có gì khác với sổ đang có."
+                    : "Các tệp này không có bảng nào để nhập."}
             </DialogDescription>
           </DialogHeader>
           <ul className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto">
             {unread.map((s) => (
               <li key={s.file} className="rounded-lg border border-destructive/40 px-3 py-2.5">
-                <p className="text-sm font-medium break-all">{s.file}</p>
+                <p className="text-sm font-medium break-words">{s.file}</p>
                 <p className="flex items-start gap-1.5 text-sm text-destructive">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
                   {s.problem}
@@ -207,6 +279,7 @@ export function CsvSection() {
             ))}
             {results.map((r) => {
               const sheet = review?.sheets.find((s) => s.file === r.file && s.kind === r.kind);
+              const label = csvKind(r.kind).label;
               return (
                 <li
                   key={`${r.kind}:${r.file}`}
@@ -214,10 +287,11 @@ export function CsvSection() {
                 >
                   <p className="flex items-center gap-1.5 text-sm font-medium">
                     <FileSpreadsheetIcon className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="break-all">{r.file}</span>
-                    <span className="shrink-0 font-normal text-muted-foreground">
-                      · {csvKind(r.kind).label}
-                    </span>
+                    <span className="min-w-0 break-words">{r.file}</span>
+                    {/* Trang tính của tệp Excel mẫu đã mang đúng tên loại dữ liệu: không lặp lại. */}
+                    {!r.file.endsWith(`› ${label}`) && (
+                      <span className="shrink-0 font-normal text-muted-foreground">· {label}</span>
+                    )}
                   </p>
                   {r.issues.length === 0 && <p className="text-sm">{summary(r)}</p>}
                   {r.issues.length === 0 &&
@@ -252,6 +326,15 @@ export function CsvSection() {
                 </li>
               );
             })}
+            {skipped.map((s) => (
+              <li key={s.file} className="rounded-lg border border-dashed px-3 py-2.5">
+                <p className="text-sm font-medium break-words">{s.file}</p>
+                <p className="flex items-start gap-1.5 text-sm text-muted-foreground">
+                  <InfoIcon className="mt-0.5 size-4 shrink-0" />
+                  {s.note}
+                </p>
+              </li>
+            ))}
           </ul>
           <DialogFooter>
             <DialogClose render={<Button variant="outline" size="lg" />}>

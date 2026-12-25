@@ -1,21 +1,28 @@
 import { importRolls, saveCustomer } from "./actions";
 import { findColor, GRAY, saveColor } from "./colors";
-import { guard, parseCsv, toCsv, unguard } from "./csv";
+import { guard, parseCsv, toCsv, unguard, type CsvRow } from "./csv";
 import { blankFabric, fabricInput, saveFabric } from "./fabrics";
-import { fold, today } from "./format";
+import { date as dmy, fold, today } from "./format";
+import { orderCost, orderLineTotal, orderTotal, PAYER_LABEL, stageLabel, UNIT_LABEL } from "./orders";
 import { saveSupplier } from "./suppliers";
 import type { Data } from "./types";
+import type { BookSheet, ColumnKind } from "./xlsx";
 
 /**
- * Nhập và xuất sổ bằng tệp CSV (Cài đặt → Dữ liệu), cho người quen làm việc trên Excel. Mỗi loại dữ liệu một
- * tệp, tiêu đề cột bằng tiếng Việt. Dùng khi bàn giao: tải tệp mẫu, điền dữ liệu đang có của xưởng, nhập lại.
+ * Nhập và xuất sổ bằng tệp Excel hoặc CSV (Cài đặt → Dữ liệu), cho người quen làm việc trên Excel. Mỗi loại
+ * dữ liệu một bảng, tiêu đề cột bằng tiếng Việt: một tệp CSV cho mỗi loại, hoặc một tệp Excel mà mỗi loại là
+ * một trang tính. Dùng khi bàn giao: tải tệp mẫu, điền dữ liệu đang có của xưởng, nhập lại.
  *
  * Nhập chạy qua đúng các nghiệp vụ mà màn hình dùng (`saveCustomer`, `saveFabric`, `importRolls`…), nên mọi
- * quy tắc của sổ vẫn được giữ. Đơn đặt hàng, phiếu xuất và công nợ phát sinh không nhập bằng CSV; chúng nằm
- * trong bản sao lưu JSON.
+ * quy tắc của sổ vẫn được giữ. Đơn đặt hàng chỉ xuất ra để xem và đối chiếu; đơn, phiếu xuất và công nợ phát
+ * sinh không nhập bằng tệp, chúng nằm trong bản sao lưu JSON.
  */
 
+/** Loại dữ liệu nhập được từ tệp. */
 export type CsvKind = "customers" | "suppliers" | "colors" | "fabrics" | "stock";
+/** Loại chỉ xuất ra để xem, không nhập lại. */
+export type ViewKind = "orders" | "orderLines";
+export type SheetKind = CsvKind | ViewKind;
 
 type Column = {
   key: string;
@@ -23,10 +30,14 @@ type Column = {
   title: string;
   /** Cách viết khác của tiêu đề (đã bỏ dấu, chữ thường) mà tệp của người dùng có thể mang */
   also?: string[];
+  /** Cột số hay tiền; không ghi là cột chữ. Quyết định định dạng ô trong tệp Excel. */
+  as?: Exclude<ColumnKind, "text">;
+  /** Bề rộng cột trong tệp Excel, khi khác mặc định */
+  width?: number;
 };
 
-type KindInfo = {
-  key: CsvKind;
+type KindInfo<K extends SheetKind = CsvKind> = {
+  key: K;
   label: string;
   /** Tên tệp, không dấu */
   file: string;
@@ -51,9 +62,9 @@ export const CSV_KINDS: KindInfo[] = [
     columns: [
       { key: "name", title: "Tên khách hàng", also: ["ten khach", "khach hang", "khach"] },
       { key: "phone", title: "Số điện thoại", also: ["sdt", "dien thoai", "so dt", "dt"] },
-      { key: "address", title: "Địa chỉ" },
-      { key: "note", title: "Ghi chú" },
-      { key: "opening", title: "Nợ đầu kỳ (đ)", also: ["cong no dau ky", "no cu", "no dau"] },
+      { key: "address", title: "Địa chỉ", width: 36 },
+      { key: "note", title: "Ghi chú", width: 30 },
+      { key: "opening", title: "Nợ đầu kỳ (đ)", also: ["cong no dau ky", "no cu", "no dau"], as: "money" },
     ],
     examples: [
       [`${EXAMPLE} Chị Lan vải Tân Bình`, "0903123456", "12 Phú Thọ Hoà, Tân Phú", "Lấy hàng thứ 7", "15000000"],
@@ -69,7 +80,7 @@ export const CSV_KINDS: KindInfo[] = [
     columns: [
       { key: "name", title: "Tên nhà cung cấp", also: ["nha cung cap", "ncc", "ten ncc"] },
       { key: "phone", title: "Số điện thoại", also: ["sdt", "dien thoai", "so dt", "dt"] },
-      { key: "note", title: "Ghi chú" },
+      { key: "note", title: "Ghi chú", width: 30 },
     ],
     examples: [[`${EXAMPLE} Xưởng dệt A Phát`, "", "Wechat: aphat88"]],
     hint: "Trùng tên thì cập nhật thông tin của nhà cung cấp đó.",
@@ -80,7 +91,7 @@ export const CSV_KINDS: KindInfo[] = [
     file: "bang-mau",
     needs: ["name"],
     columns: [
-      { key: "code", title: "Mã màu (số)", also: ["ma mau", "ma", "so"] },
+      { key: "code", title: "Mã màu (số)", also: ["ma mau", "ma", "so"], as: "number" },
       { key: "name", title: "Tên màu" },
       { key: "hex", title: "Màu hiển thị (#rrggbb)", also: ["mau hien thi", "ma hex", "hex"] },
     ],
@@ -100,13 +111,18 @@ export const CSV_KINDS: KindInfo[] = [
       { key: "fabric", title: "Tên vải", also: ["ten hang", "ten"] },
       { key: "width", title: "Khổ", also: ["kho vai"] },
       { key: "composition", title: "Thành phần" },
-      { key: "weight", title: "Định lượng" },
-      { key: "price", title: "Giá bán (đ)", also: ["gia ban", "gia"] },
-      { key: "per", title: "Tính theo (kg hoặc m)", also: ["tinh theo", "don vi", "dvt"] },
-      { key: "costCny", title: "Giá nhập (¥)", also: ["gia nhap", "gia nhap te"] },
+      { key: "weight", title: "Định lượng", width: 14 },
+      { key: "price", title: "Giá bán (đ)", also: ["gia ban", "gia"], as: "money" },
+      { key: "per", title: "Tính theo (kg hoặc m)", also: ["tinh theo", "don vi", "dvt"], width: 20 },
+      { key: "costCny", title: "Giá nhập (¥)", also: ["gia nhap", "gia nhap te"], as: "number" },
       { key: "supplier", title: "Nhà cung cấp", also: ["ncc"] },
-      { key: "colors", title: "Bảng màu (cách nhau bằng dấu ;)", also: ["bang mau", "mau", "cac mau"] },
-      { key: "note", title: "Ghi chú" },
+      {
+        key: "colors",
+        title: "Bảng màu (cách nhau bằng dấu ;)",
+        also: ["bang mau", "mau", "cac mau"],
+        width: 40,
+      },
+      { key: "note", title: "Ghi chú", width: 30 },
     ],
     examples: [
       [
@@ -133,10 +149,10 @@ export const CSV_KINDS: KindInfo[] = [
     columns: [
       { key: "code", title: "Mã vải", also: ["ma hang", "ma"] },
       { key: "color", title: "Màu", also: ["ten mau", "mau sac"] },
-      { key: "kg", title: "Số ký", also: ["so kg", "kg", "can nang", "trong luong", "so can"] },
-      { key: "lot", title: "Lô (mẻ nhuộm)", also: ["lo", "me nhuom", "me", "so lo"] },
-      { key: "date", title: "Ngày nhập", also: ["ngay"] },
-      { key: "cost", title: "Giá nhập (đ/kg)", also: ["gia nhap", "gia von"] },
+      { key: "kg", title: "Số ký", also: ["so kg", "kg", "can nang", "trong luong", "so can"], as: "number" },
+      { key: "lot", title: "Lô (mẻ nhuộm)", also: ["lo", "me nhuom", "me", "so lo"], width: 16 },
+      { key: "date", title: "Ngày nhập", also: ["ngay"], width: 14 },
+      { key: "cost", title: "Giá nhập (đ/kg)", also: ["gia nhap", "gia von"], as: "money" },
     ],
     examples: [
       [`${EXAMPLE} CT-210`, "Trắng sữa", "20", "L01", "25/12/2026", "92000"],
@@ -146,8 +162,66 @@ export const CSV_KINDS: KindInfo[] = [
   },
 ];
 
-const INFO = Object.fromEntries(CSV_KINDS.map((k) => [k.key, k])) as Record<CsvKind, KindInfo>;
-export const csvKind = (kind: CsvKind) => INFO[kind];
+/** Loại chỉ xuất: đơn đặt hàng (mỗi dòng một đơn) và chi tiết đơn (mỗi dòng một mã vải của một đơn). */
+export const VIEW_KINDS: KindInfo<ViewKind>[] = [
+  {
+    key: "orders",
+    label: "Đơn đặt hàng",
+    file: "don-dat-hang",
+    needs: [],
+    columns: [
+      { key: "no", title: "Số đơn", width: 12 },
+      { key: "date", title: "Ngày đặt", width: 14 },
+      { key: "customer", title: "Khách hàng" },
+      { key: "phone", title: "Số điện thoại", width: 16 },
+      { key: "stage", title: "Trạng thái" },
+      { key: "staff", title: "Người phụ trách" },
+      { key: "lines", title: "Số dòng hàng", as: "number" },
+      { key: "total", title: "Thành tiền (đ)", as: "money" },
+      { key: "deposit", title: "Tiền cọc (đ)", as: "money" },
+      { key: "due", title: "Còn lại sau cọc (đ)", as: "money", width: 18 },
+      { key: "supplier", title: "Nhà cung cấp" },
+      { key: "payer", title: "Trả tiền nhà cung cấp" },
+      { key: "cost", title: "Tiền vải nhập (đ)", as: "money" },
+      { key: "otherCost", title: "Chi phí khác (đ)", as: "money" },
+      { key: "labels", title: "Nhãn" },
+      { key: "note", title: "Ghi chú", width: 30 },
+    ],
+    examples: [],
+    hint: "Mỗi dòng một đơn. Chỉ xuất để xem và đối chiếu, không nhập lại.",
+  },
+  {
+    key: "orderLines",
+    label: "Chi tiết đơn",
+    file: "chi-tiet-don",
+    needs: [],
+    columns: [
+      { key: "no", title: "Số đơn", width: 12 },
+      { key: "date", title: "Ngày đặt", width: 14 },
+      { key: "customer", title: "Khách hàng" },
+      { key: "stage", title: "Trạng thái" },
+      { key: "product", title: "Mã vải", width: 16 },
+      { key: "color", title: "Màu", width: 18 },
+      { key: "qty", title: "Số lượng đặt", as: "number" },
+      { key: "unit", title: "Đơn vị", width: 10 },
+      { key: "actual", title: "Số thực về", as: "number" },
+      { key: "per", title: "Tính theo", width: 10 },
+      { key: "price", title: "Đơn giá (đ)", as: "money" },
+      { key: "total", title: "Thành tiền (đ)", as: "money" },
+      { key: "cost", title: "Giá nhập (đ)", as: "money" },
+      { key: "costCny", title: "Giá nhập (¥)", as: "number" },
+    ],
+    examples: [],
+    hint: "Mỗi dòng một mã vải của một đơn. Chỉ xuất để xem, không nhập lại.",
+  },
+];
+
+/** Mọi loại có trong tệp xuất, theo thứ tự trang tính. */
+export const ALL_KINDS: KindInfo<SheetKind>[] = [...CSV_KINDS, ...VIEW_KINDS];
+
+const INFO = Object.fromEntries(ALL_KINDS.map((k) => [k.key, k])) as Record<SheetKind, KindInfo<SheetKind>>;
+export const csvKind = (kind: SheetKind) => INFO[kind];
+export const isViewKind = (kind: SheetKind): kind is ViewKind => kind === "orders" || kind === "orderLines";
 
 /** Thứ tự nhập khi chọn nhiều tệp một lượt: thứ được nhắc tới phải có trước. */
 const ORDER: CsvKind[] = ["suppliers", "customers", "colors", "fabrics", "stock"];
@@ -156,30 +230,35 @@ const ORDER: CsvKind[] = ["suppliers", "customers", "colors", "fabrics", "stock"
 // Xuất
 // ---------------------------------------------------------------------------
 
-const header = (kind: CsvKind) => INFO[kind].columns.map((c) => c.title);
+/** Tên các tài khoản, để ghi người phụ trách đơn. null khi chưa tải được danh sách. */
+export type StaffNames = { id: number; displayName: string }[] | null;
 
-/** Các dòng dữ liệu đang có trong sổ của một loại, theo đúng thứ tự cột của tệp. */
-function rowsOf(d: Data, kind: CsvKind): (string | number)[][] {
+const header = (kind: SheetKind) => INFO[kind].columns.map((c) => c.title);
+
+const byDate = (d: Data) => [...d.orders].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+
+/** Các dòng dữ liệu đang có trong sổ của một loại, theo đúng thứ tự cột của tệp. Ô trống là chuỗi rỗng. */
+function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | number)[][] {
   switch (kind) {
     case "customers":
-      return d.customers.map((c) => [guard(c.name), c.phone, guard(c.address), guard(c.note), c.opening]);
+      return d.customers.map((c) => [c.name, c.phone, c.address, c.note, c.opening]);
     case "suppliers":
-      return d.suppliers.map((s) => [guard(s.name), s.phone, guard(s.note)]);
+      return d.suppliers.map((s) => [s.name, s.phone, s.note]);
     case "colors":
-      return [...d.palette].sort((a, b) => a.code - b.code).map((c) => [c.code, guard(c.name), c.hex]);
+      return [...d.palette].sort((a, b) => a.code - b.code).map((c) => [c.code, c.name, c.hex]);
     case "fabrics":
       return d.products.map((p) => [
-        guard(p.code),
-        guard(p.fabric),
-        guard(p.width),
-        guard(p.composition),
-        guard(p.weight),
+        p.code,
+        p.fabric,
+        p.width,
+        p.composition,
+        p.weight,
         p.price,
         p.per,
         p.costCny,
-        guard(d.suppliers.find((s) => s.id === p.supplierId)?.name ?? ""),
+        d.suppliers.find((s) => s.id === p.supplierId)?.name ?? "",
         p.colors.map((c) => c.name).join("; "),
-        guard(p.note),
+        p.note,
       ]);
     case "stock": {
       const code = new Map(d.products.map((p) => [p.id, p.code]));
@@ -193,28 +272,123 @@ function rowsOf(d: Data, kind: CsvKind): (string | number)[][] {
             a.r.date.localeCompare(b.r.date) ||
             a.r.id - b.r.id,
         )
-        .map(({ r, code }) => [guard(code), guard(r.color), r.kg, guard(r.lot), r.date, r.cost]);
+        // Ngày ghi kiểu 25/12/2026: Excel bản nào mở rồi lưu lại thì đọc vào vẫn đúng ngày đó.
+        .map(({ r, code }) => [code, r.color, r.kg, r.lot, dmy(r.date), r.cost]);
     }
+    case "orders": {
+      const phone = new Map(d.customers.map((c) => [c.id, c.phone]));
+      const supplier = new Map(d.suppliers.map((s) => [s.id, s.name]));
+      const label = new Map(d.labels.map((l) => [l.id, l.name]));
+      return byDate(d).map((o) => {
+        const total = orderTotal(o);
+        return [
+          o.no,
+          dmy(o.date),
+          o.customer,
+          phone.get(o.customerId) ?? "",
+          stageLabel(o.stage),
+          o.staffId === null
+            ? "Chưa giao"
+            : (staff?.find((s) => s.id === o.staffId)?.displayName ?? ""),
+          o.lines.length,
+          total ?? "",
+          o.deposit,
+          total === null ? "" : Math.max(0, total - o.deposit),
+          o.supplierId === null ? "" : (supplier.get(o.supplierId) ?? ""),
+          o.supplierId === null ? "" : PAYER_LABEL[o.payer],
+          orderCost(o) ?? "",
+          o.otherCost,
+          o.labels.map((id) => label.get(id)).filter(Boolean).join("; "),
+          o.note,
+        ];
+      });
+    }
+    case "orderLines":
+      return byDate(d).flatMap((o) =>
+        o.lines.map((l) => [
+          o.no,
+          dmy(o.date),
+          o.customer,
+          stageLabel(o.stage),
+          l.product,
+          l.color,
+          l.qty,
+          UNIT_LABEL[l.unit],
+          l.unit === l.per ? "" : l.actual || "",
+          l.per,
+          l.price,
+          orderLineTotal(l) ?? "",
+          l.cost,
+          l.costCny,
+        ]),
+      );
   }
 }
 
 /** Số dòng sẽ có trong tệp xuất của một loại. */
-export const csvCount = (d: Data, kind: CsvKind) =>
-  kind === "customers"
-    ? d.customers.length
-    : kind === "suppliers"
-      ? d.suppliers.length
-      : kind === "colors"
-        ? d.palette.length
-        : kind === "fabrics"
-          ? d.products.length
-          : d.rolls.filter((r) => r.slipId === null).length;
+export function csvCount(d: Data, kind: SheetKind) {
+  switch (kind) {
+    case "customers":
+      return d.customers.length;
+    case "suppliers":
+      return d.suppliers.length;
+    case "colors":
+      return d.palette.length;
+    case "fabrics":
+      return d.products.length;
+    case "stock":
+      return d.rolls.filter((r) => r.slipId === null).length;
+    case "orders":
+      return d.orders.length;
+    case "orderLines":
+      return d.orders.reduce((n, o) => n + o.lines.length, 0);
+  }
+}
 
-/** Tệp CSV chứa dữ liệu đang có của một loại. */
-export const exportCsv = (d: Data, kind: CsvKind) => toCsv([header(kind), ...rowsOf(d, kind)]);
+/** Tệp CSV chứa dữ liệu đang có của một loại. Chữ bắt đầu bằng = + - @ được bọc lại để Excel không coi là công thức. */
+export const exportCsv = (d: Data, kind: SheetKind, staff: StaffNames = null) =>
+  toCsv([
+    header(kind),
+    ...rowsOf(d, kind, staff).map((row) => row.map((v) => (typeof v === "string" ? guard(v) : v))),
+  ]);
 
 /** Tệp mẫu của một loại: dòng tiêu đề và vài dòng ví dụ (bị bỏ qua khi nhập). */
 export const templateCsv = (kind: CsvKind) => toCsv([header(kind), ...INFO[kind].examples]);
+
+const bookColumns = (k: KindInfo<SheetKind>) =>
+  k.columns.map((c) => ({ title: c.title, kind: c.as ?? ("text" as const), width: c.width }));
+
+/** Cả sổ trong một tệp Excel: mỗi loại dữ liệu một trang tính, kèm hai trang đơn đặt hàng chỉ để xem. */
+export const exportBook = (d: Data, staff: StaffNames = null): BookSheet[] =>
+  ALL_KINDS.map((k) => ({ name: k.label, columns: bookColumns(k), rows: rowsOf(d, k.key, staff) }));
+
+/** Tên trang hướng dẫn trong tệp Excel mẫu; khi nhập, trang này được bỏ qua. */
+const GUIDE_SHEET = "Hướng dẫn";
+const GUIDE = [
+  "Hướng dẫn nhập dữ liệu vào CRM TIMO",
+  "",
+  "1. Mỗi trang tính bên cạnh là một loại dữ liệu: Khách hàng, Nhà cung cấp, Bảng màu, Bảng thông tin vải, Tồn kho.",
+  "2. Giữ nguyên dòng tiêu đề (dòng 1) của từng trang. Mỗi dòng bên dưới là một mục.",
+  "3. Dòng có chữ (ví dụ) là dòng mẫu, sẽ được bỏ qua khi nhập. Có thể xoá hoặc để nguyên.",
+  "4. Trang nào chưa dùng thì để trống.",
+  "5. Khách hàng, Nhà cung cấp, Bảng màu, Bảng thông tin vải: trùng tên hoặc trùng mã với mục đang có thì cập nhật mục đó.",
+  "6. Tồn kho: mỗi dòng là một cây vải và luôn được thêm mới, nên chỉ nhập mỗi tệp một lần.",
+  "7. Số lẻ gõ dấu chấm hay dấu phẩy đều được. Ngày ghi kiểu 25/12/2026.",
+  "8. Điền xong, lưu tệp rồi vào Cài đặt → Dữ liệu → Nhập từ tệp Excel hoặc CSV và chọn tệp này. Ứng dụng cho xem trước rồi mới ghi vào sổ.",
+];
+
+/** Tệp Excel mẫu: trang hướng dẫn, rồi mỗi loại nhập được một trang có dòng tiêu đề và vài dòng ví dụ. */
+export const templateBook = (): BookSheet[] => [
+  { name: GUIDE_SHEET, plain: true, columns: [{ title: "", width: 120 }], rows: GUIDE.map((line) => [line]) },
+  ...CSV_KINDS.map((k) => ({
+    name: k.label,
+    columns: bookColumns(k),
+    // Ô ví dụ của cột số được ghi là số, như ô người dùng sẽ gõ.
+    rows: k.examples.map((row) =>
+      row.map((v, i) => (k.columns[i]?.as && v !== "" && Number.isFinite(Number(v)) ? Number(v) : v)),
+    ),
+  })),
+];
 
 // ---------------------------------------------------------------------------
 // Đọc tệp
@@ -244,11 +418,14 @@ const MARK: Record<CsvKind, string[]> = {
 };
 
 export type Sheet = {
+  /** Tên tệp; với tệp Excel là "tên tệp › tên trang tính" */
   file: string;
   /** null khi không nhận ra loại dữ liệu */
   kind: CsvKind | null;
-  /** Câu báo khi không đọc được tệp */
+  /** Câu báo khi không đọc được tệp: còn tệp như vậy thì chưa nhập gì */
   problem: string;
+  /** Lý do bảng này được bỏ qua mà không chặn các bảng khác (trang chỉ để xem, trang lạ trong tệp Excel) */
+  note: string;
   /** Tiêu đề các cột của tệp mà loại này không dùng */
   ignored: string[];
   /** Các cột có trong tệp */
@@ -256,11 +433,17 @@ export type Sheet = {
   rows: { line: number; cells: Record<string, string> }[];
 };
 
-/** Đọc một tệp CSV: nhận ra loại dữ liệu theo dòng tiêu đề, rồi xếp từng ô vào đúng cột. */
-export function readSheet(file: string, text: string): Sheet {
-  const sheet: Sheet = { file, kind: null, problem: "", ignored: [], has: [], rows: [] };
-  const [head, ...body] = parseCsv(text);
+const blankSheet = (file: string): Sheet => ({ file, kind: null, problem: "", note: "", ignored: [], has: [], rows: [] });
+
+/** Bảng có cột "Số đơn" là bảng đơn đặt hàng do ứng dụng xuất ra: chỉ để xem. */
+const isOrderTable = (head: CsvRow) => head.cells.some((t) => norm(t) === "so don");
+
+/** Đọc một bảng (một tệp CSV hoặc một trang tính): nhận ra loại dữ liệu theo dòng tiêu đề, rồi xếp từng ô vào đúng cột. */
+function readRows(file: string, rows: CsvRow[]): Sheet {
+  const sheet = blankSheet(file);
+  const [head, ...body] = rows;
   if (!head) return { ...sheet, problem: "Tệp trống." };
+  if (isOrderTable(head)) return { ...sheet, note: "Bảng đơn đặt hàng chỉ để xem, không nhập lại nên được bỏ qua." };
   const titles = head.cells.map(norm);
   const marked = (k: CsvKind) => MARK[k].some((m) => titles.includes(m));
   const fits = (k: CsvKind) =>
@@ -286,6 +469,41 @@ export function readSheet(file: string, text: string): Sheet {
     if (Object.values(row).some(Boolean)) sheet.rows.push({ line, cells: row });
   }
   return sheet;
+}
+
+/** Đọc một tệp CSV. */
+export const readSheet = (file: string, text: string): Sheet => readRows(file, parseCsv(text));
+
+/**
+ * Đọc các trang tính của một tệp Excel (đã mở bằng `readXlsx`): mỗi trang là một bảng. Trang trống và trang
+ * hướng dẫn của tệp mẫu thì bỏ hẳn; trang không nhận ra loại dữ liệu thì bỏ qua kèm lời báo, không chặn các
+ * trang khác. Không trang nào nhập được thì cả tệp là một lỗi.
+ */
+export function readBook(file: string, sheets: { name: string; rows: CsvRow[] }[]): Sheet[] {
+  const out: Sheet[] = [];
+  for (const s of sheets) {
+    const first = s.rows[0];
+    if (!first || norm(first.cells.find(Boolean) ?? "").startsWith("huong dan")) continue;
+    const sheet = readRows(`${file} › ${s.name}`, s.rows);
+    out.push(
+      sheet.problem
+        ? {
+            ...sheet,
+            problem: "",
+            note: "Không nhận ra loại dữ liệu nên trang tính này được bỏ qua. Trang cần nhập phải giữ nguyên dòng tiêu đề của tệp mẫu.",
+          }
+        : sheet,
+    );
+  }
+  if (out.some((s) => s.kind)) return out;
+  return [
+    {
+      ...blankSheet(file),
+      problem: out.length
+        ? "Không trang tính nào trong tệp này nhập được. Hãy dùng tệp Excel mẫu và giữ nguyên dòng tiêu đề ở dòng đầu mỗi trang."
+        : "Tệp Excel này không có dữ liệu.",
+    },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -339,9 +557,9 @@ export function readDate(raw: string, monthFirst = false): string | null {
     if (m > 12 && d <= 12) [d, m] = [m, d];
     return validDate(y, m, d) ? `${y}-${pad(m)}-${pad(d)}` : null;
   }
-  // Ô ngày bị đổi sang dạng số: số ngày tính từ 30/12/1899.
-  if (/^\d{5}$/.test(s)) {
-    const t = new Date(Date.UTC(1899, 11, 30 + +s));
+  // Ô ngày của Excel là một con số: số ngày tính từ 30/12/1899, phần lẻ là giờ.
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const t = new Date(Date.UTC(1899, 11, 30 + Math.floor(+s)));
     const [y, m, d] = [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()];
     return validDate(y, m, d) ? `${y}-${pad(m)}-${pad(d)}` : null;
   }
@@ -586,7 +804,7 @@ function importStock({ d, sheet, out }: Ctx, extra: Extra) {
     importRolls(d, {
       product: product ? { id: product.id } : { code },
       date,
-      note: "Nhập từ tệp CSV",
+      note: "Nhập từ tệp Excel hoặc CSV",
       lines: [...lines.values()],
     });
   }
