@@ -1,15 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { connection } from "next/server";
-import { bytesOf, deleteBlobs, exportPhotos, MAX_PHOTO, parseDataUrl } from "@/lib/server/blobs";
+import {
+  asWebp,
+  bytesOf,
+  deleteBlobs,
+  exportPhotos,
+  MAX_PHOTO,
+  parseDataUrl,
+  photoBytes,
+} from "@/lib/server/blobs";
 import { HttpError, transaction } from "@/lib/server/db";
 import { requireUser } from "@/lib/server/auth";
+import { photosInDocs } from "@/lib/server/docs";
 import { fail, json, readJson } from "@/lib/server/http";
 
 // Thêm ảnh và xoá từng ảnh thì ai đăng nhập cũng làm được (nhân viên chụp phiếu, ảnh đơn hàng);
 // nạp, xuất và dọn hàng loạt chỉ dành cho chủ xưởng.
 const OWNER = { roles: ["owner" as const] };
 
-/** POST (multipart: `full` và `thumb`, mỗi ảnh một cặp) → { ids } theo đúng thứ tự gửi. */
+/**
+ * POST (multipart: `full` và `thumb`, mỗi ảnh một cặp, WebP hoặc JPEG) → { ids } theo đúng thứ tự gửi.
+ * Ảnh lưu ở dạng WebP; JPEG gửi lên được đổi sang WebP trước khi lưu.
+ */
 export async function POST(req: Request) {
   try {
     await requireUser(req);
@@ -22,8 +34,8 @@ export async function POST(req: Request) {
     for (let i = 0; i < fulls.length; i++)
       pairs.push({
         id: randomUUID(),
-        full: await bytesOf(fulls[i], MAX_PHOTO),
-        thumb: await bytesOf(thumbs[i], MAX_PHOTO),
+        full: await asWebp(await bytesOf(fulls[i], MAX_PHOTO), 80),
+        thumb: await asWebp(await bytesOf(thumbs[i], MAX_PHOTO), 72),
       });
     await transaction(async (db) => {
       for (const p of pairs)
@@ -35,7 +47,10 @@ export async function POST(req: Request) {
   }
 }
 
-/** PUT { items: [{ id, full, thumb }] } (data URL JPEG): nạp ảnh từ bản sao lưu, trùng mã thì ghi đè. */
+/**
+ * PUT { items: [{ id, full, thumb }] } (data URL WebP hoặc JPEG): nạp ảnh từ bản sao lưu, trùng mã thì ghi đè.
+ * Ảnh được ghi lại đúng như trong bản sao lưu, không đổi định dạng.
+ */
 export async function PUT(req: Request) {
   try {
     await requireUser(req, OWNER);
@@ -44,14 +59,13 @@ export async function PUT(req: Request) {
     await transaction(async (db) => {
       for (const it of items) {
         if (typeof it?.id !== "string") throw new HttpError(400, "Ảnh trong bản sao lưu thiếu mã.");
-        const full = parseDataUrl(it.full);
-        const thumb = parseDataUrl(it.thumb);
-        if (full.type !== "image/jpeg" || thumb.type !== "image/jpeg")
-          throw new HttpError(400, "Chỉ nhận ảnh JPEG.");
+        // Loại ghi trong bản sao lưu không đáng tin bằng chính nội dung: xét theo byte của ảnh.
+        const full = photoBytes(parseDataUrl(it.full).bytes);
+        const thumb = photoBytes(parseDataUrl(it.thumb).bytes);
         await db.query(
           `INSERT INTO photos (id, "full", thumb) VALUES ($1, $2, $3)
            ON CONFLICT (id) DO UPDATE SET "full" = EXCLUDED."full", thumb = EXCLUDED.thumb`,
-          [it.id, full.bytes, thumb.bytes],
+          [it.id, full, thumb],
         );
       }
     });
@@ -79,7 +93,12 @@ export async function DELETE(req: Request) {
     // `{ keep }` xoá mọi ảnh ngoài danh sách nên chỉ chủ xưởng; `{ ids }` xoá đúng các ảnh đó.
     const bulk = !!body && typeof body === "object" && "keep" in body;
     await requireUser(req, bulk ? OWNER : {});
-    await deleteBlobs("photos", body);
+    const ids = bulk ? null : (body as { ids?: unknown } | null)?.ids;
+    if (Array.isArray(ids) && ids.every((x) => typeof x === "string")) {
+      // Ảnh còn được một tài liệu chèn (ví dụ chép từ tài liệu này sang tài liệu khác) thì ở lại.
+      const used = new Set(await photosInDocs(ids));
+      await deleteBlobs("photos", { ids: ids.filter((id) => !used.has(id)) });
+    } else await deleteBlobs("photos", body);
     return json({ ok: true });
   } catch (e) {
     return fail(e);

@@ -1,3 +1,4 @@
+import { docImageIds } from "./docs";
 import { orderPhotoIds } from "./orders";
 import type { Data } from "./types";
 
@@ -15,6 +16,8 @@ export function mediaIds(d: Pick<Data, "orders" | "products" | "settings" | "doc
       ...d.orders.flatMap(orderPhotoIds),
       ...d.products.flatMap((p) => p.photos ?? []),
       d.settings.logo,
+      // Ảnh chèn trong tài liệu soạn trên web nằm cùng kho ảnh.
+      ...d.docs.flatMap((x) => docImageIds(x.body ?? "")),
     ]),
     files: stored(d.docs.map((x) => x.fileId)),
   };

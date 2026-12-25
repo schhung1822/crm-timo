@@ -120,7 +120,7 @@ export const SECTIONS: SectionInfo[] = [
     key: "docs",
     label: "Tài liệu",
     href: "/tai-lieu",
-    hint: "Xem tài liệu được chia sẻ cho vai trò. Soạn, tải lên và phân quyền tài liệu luôn chỉ chủ xưởng.",
+    hint: "Xem tài liệu được chia sẻ, tự soạn và tải lên tài liệu của mình. Quyền xem, sửa đặt riêng trên từng tài liệu; chủ xưởng luôn toàn quyền với mọi tài liệu.",
     editable: false,
   },
   {
@@ -247,7 +247,8 @@ export const seesFabricCost = (role: Role) => role === "owner" || role === "acco
 
 /**
  * Các bảng mà việc của từng mục được ghi vào. Ví dụ nhận hàng về ở Đặt hàng tạo cây mới trong kho,
- * nên "Sửa Đặt hàng" được ghi rolls, products, imports. Tài liệu (docs) không có ở đây: chỉ chủ xưởng sửa.
+ * nên "Sửa Đặt hàng" được ghi rolls, products, imports. Tài liệu (docs) không có ở đây: ai vào được mục Tài liệu
+ * cũng ghi được bảng này, còn được đụng tới tài liệu nào thì kiểm theo quyền của từng tài liệu (lib/docs.ts).
  */
 export const WRITES: Partial<Record<Section, Collection[]>> = {
   orders: [
@@ -365,8 +366,10 @@ export type ChangeSummary = {
 export function forbiddenChange(role: Role, p: Permissions, change: ChangeSummary): string | null {
   if (role === "owner") return null;
   if (change.sample) return "Chỉ chủ xưởng được nạp, khôi phục hoặc xoá sổ.";
-  if (change.tables.includes("docs")) return "Chỉ chủ xưởng được thêm, sửa và xoá tài liệu.";
-  const allowed = new Set<Collection>();
+  if (change.tables.includes("docs") && p.docs === "none")
+    return `Tài khoản của bạn chưa được vào mục ${INFO.docs.label}.`;
+  // Được đụng tới tài liệu nào thì kiểm riêng theo quyền của từng tài liệu.
+  const allowed = new Set<Collection>(["docs"]);
   for (const s of SECTION_KEYS)
     if (p[s] === "edit") for (const c of WRITES[s] ?? []) allowed.add(c);
   const missing = new Set<string>();

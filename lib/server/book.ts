@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { PoolClient } from "pg";
 import { COLLECTIONS, type Change, type Commit } from "../sync";
-import { canRead } from "../docs";
+import { canRead, type Reader } from "../docs";
 import { seesFabricCost } from "../permissions";
-import type { Data, Doc, Order, Product, Role, Settings } from "../types";
+import type { Data, Doc, Order, Product, Settings } from "../types";
 import { HttpError, pool, q, transaction } from "./db";
 
 /**
@@ -328,6 +328,10 @@ const TABLES: Table[] = [
       col("file_id", TXT),
       col("shared", BOOL),
       col("roles", TXTS),
+      col("author_id", INT),
+      col("viewers", INTS),
+      col("edit_roles", TXTS),
+      col("editors", INTS),
       col("date", DATE),
     ],
     children: [],
@@ -376,6 +380,7 @@ const upsertSql = (table: string, cols: Col[]) =>
 const OPTIONAL: Record<string, string[]> = {
   order_log: ["author_id", "mentions"],
   products: ["supplier_id"],
+  docs: ["author_id", "viewers", "edit_roles", "editors"],
 };
 const RECHECK_MS = 60_000;
 let missing: { at: number; cols: Set<string> } | null = null;
@@ -397,6 +402,20 @@ async function missingCols(db: PoolClient): Promise<Set<string>> {
   );
   missing = { at: Date.now(), cols };
   return cols;
+}
+
+/**
+ * Cơ sở dữ liệu đã có các cột phân quyền theo từng tài liệu (migration 0017) hay chưa. Chưa có thì người tạo
+ * không được ghi lại, nên nhân viên chưa tạo và sửa được tài liệu (xem lib/server/docs.ts).
+ */
+export async function docAccessReady(): Promise<boolean> {
+  if (missing && !missing.cols.size) return true;
+  const db = await pool().connect();
+  try {
+    return !(await missingCols(db)).has("docs.author_id");
+  } finally {
+    db.release();
+  }
 }
 
 /** Các cột của `table` mà cơ sở dữ liệu đang có. */
@@ -507,15 +526,17 @@ export async function currentRev(): Promise<number> {
 
 /**
  * Cả sổ cùng phiên bản, đọc trong một ảnh chụp nhất quán. `data` là null nếu chưa có sổ.
- * Tài liệu chỉ gồm những cái `role` được đọc: máy khách không nhận được tài liệu mình không có quyền xem.
- * `docs = false` (vai trò không được vào mục Tài liệu) thì không gửi tài liệu nào.
+ * Tài liệu chỉ gồm những cái `reader` được đọc (theo vai trò và theo chính tài khoản đó): máy khách không nhận
+ * được tài liệu mình không có quyền xem. `docs = false` (vai trò không được vào mục Tài liệu) thì không gửi
+ * tài liệu nào.
  * `staffId` khác null (nhân viên chỉ được xem đơn của mình) thì chỉ gửi những đơn người đó phụ trách.
  */
 export async function loadBook(
-  role: Role,
+  reader: Reader,
   docs = true,
   staffId: number | null = null,
 ): Promise<{ rev: number; data: Data | null }> {
+  const { role } = reader;
   return transaction(
     async (db) => {
       const state = (await db.query("SELECT * FROM app_state")).rows[0];
@@ -534,7 +555,14 @@ export async function loadBook(
         role,
       };
       for (const t of TABLES) data[t.key] = await readTable(db, t);
-      data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, role)) : [];
+      // Tài liệu có từ trước migration 0017 (hoặc cơ sở dữ liệu chưa có các cột đó) thì chưa cấp riêng cho ai.
+      for (const doc of data.docs as Doc[]) {
+        doc.authorId ??= null;
+        doc.viewers ??= [];
+        doc.editRoles ??= [];
+        doc.editors ??= [];
+      }
+      data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, reader)) : [];
       if (staffId !== null) data.orders = (data.orders as Order[]).filter((o) => o.staffId === staffId);
       // Giá nhập tệ và nhà cung cấp của mã vải không rời máy chủ với vai trò không được xem.
       if (!seesFabricCost(role))
@@ -633,6 +661,27 @@ async function keepPrivate(db: PoolClient, upsert: Row[], always: boolean, gone:
   }
 }
 
+const DOC_ACCESS = [col("author_id", INT), col("viewers", INTS), col("edit_roles", TXTS), col("editors", INTS)];
+
+/**
+ * Bản trình duyệt cũ (tab mở từ trước khi có phân quyền theo từng tài liệu) không gửi người tạo và các quyền
+ * mới. Thiếu trường nào thì giữ thứ đang có trong sổ, để lần lưu đó không xoá mất quyền người khác vừa cấp.
+ */
+async function keepDocAccess(db: PoolClient, upsert: Row[], gone: Set<string>) {
+  const blind = upsert.filter((e) => DOC_ACCESS.some((c) => e[c.k] === undefined));
+  if (!blind.length) return;
+  const cols = live("docs", DOC_ACCESS, gone);
+  const saved = cols.length
+    ? await db.query(`SELECT id, ${cols.map(pick).join(", ")} FROM docs WHERE id = ANY($1::int[])`, [
+        blind.map((e) => e.id),
+      ])
+    : { rows: [] };
+  const old = new Map<number, Row>(saved.rows.map((r: Row) => [r.id, r]));
+  for (const e of blind)
+    for (const c of DOC_ACCESS)
+      if (e[c.k] === undefined) e[c.k] = old.get(e.id)?.[c.k] ?? (c.k === "authorId" ? null : []);
+}
+
 /**
  * Ghi các thay đổi nếu `base` vẫn là phiên bản hiện tại, trả về phiên bản mới.
  * `base = 0` nghĩa là tạo sổ lần đầu. Ai đã lưu trước thì ném 409.
@@ -678,6 +727,7 @@ export async function commitBook(
         await db.query(`DELETE FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [change.remove]);
       if (!upsert.length) continue;
       if (t.key === "products") await keepPrivate(db, upsert, keepFabricCost, gone);
+      if (t.key === "docs") await keepDocAccess(db, upsert, gone);
       const own = live(t.table, t.cols, gone);
       await db.query(upsertSql(t.table, own), [JSON.stringify(upsert.map((e) => toRow(own, e)))]);
       // Phần con của dòng đã sửa được ghi lại từ đầu.

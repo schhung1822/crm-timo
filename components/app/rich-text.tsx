@@ -9,6 +9,7 @@ import {
   BoldIcon,
   Heading2Icon,
   Heading3Icon,
+  ImagePlusIcon,
   ItalicIcon,
   LinkIcon,
   ListIcon,
@@ -26,6 +27,9 @@ import {
 } from "lucide-react";
 import { TextInput } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
+import { DOC_IMAGE_PATH, docImageSrc } from "@/lib/docs";
+import { deletePhotos, preparePhoto, savePhotos } from "@/lib/photos";
+import { toast } from "@/lib/toast";
 
 /**
  * Chữ có định dạng cho tài liệu soạn trên web: lọc HTML, khung xem và khung soạn thảo.
@@ -33,11 +37,14 @@ import { Button } from "@/components/ui/button";
  * Nội dung lưu dưới dạng HTML nhưng chỉ gồm một số thẻ định dạng (xem `sanitizeHtml`). Mọi HTML đều
  * đi qua bộ lọc trước khi lưu và trước khi hiện, nên nội dung dán từ Word, web hay một bản sao lưu lạ
  * không mang được mã chạy vào trang.
+ *
+ * Ảnh chèn vào tài liệu nằm trong kho ảnh của máy chủ; nội dung chỉ giữ thẻ <img> trỏ tới ảnh đó. Ảnh trỏ đi
+ * nơi khác (dán từ web, từ Word) bị bộ lọc bỏ: tài liệu không tải gì từ ngoài ứng dụng.
  */
 
 /** Thẻ bị bỏ cùng toàn bộ nội dung bên trong. */
 const DROP = new Set(
-  "SCRIPT STYLE IFRAME OBJECT EMBED LINK META HEAD TITLE NOSCRIPT TEMPLATE SVG MATH FORM INPUT BUTTON SELECT TEXTAREA IMG PICTURE VIDEO AUDIO CANVAS".split(
+  "SCRIPT STYLE IFRAME OBJECT EMBED LINK META HEAD TITLE NOSCRIPT TEMPLATE SVG MATH FORM INPUT BUTTON SELECT TEXTAREA PICTURE VIDEO AUDIO CANVAS".split(
     " ",
   ),
 );
@@ -75,6 +82,29 @@ const KEEP: Record<string, string> = {
 const ALIGNABLE = new Set(["p", "h2", "h3", "li", "th", "td"]);
 const ALIGN = /^(left|center|right|justify)$/;
 const BLOCKS = "P,H1,H2,H3,H4,H5,H6,UL,OL,LI,BLOCKQUOTE,TABLE,DIV,HR";
+/** Cỡ ảnh chọn được trong khung soạn: nhỏ, vừa; không ghi gì là rộng hết cỡ. */
+const IMAGE_SIZES = ["s", "m"];
+
+/** Ảnh chỉ được giữ khi trỏ vào kho ảnh của chính ứng dụng; ghi lại đường dẫn theo đúng một dạng. */
+function cleanImage(node: Element, doc: Document) {
+  let id: string | undefined;
+  try {
+    const url = new URL(node.getAttribute("src") ?? "", location.origin);
+    if (url.origin === location.origin) id = DOC_IMAGE_PATH.exec(url.pathname)?.[1];
+  } catch {
+    // Địa chỉ hỏng: bỏ ảnh.
+  }
+  if (!id) return null;
+  const img = doc.createElement("img");
+  img.setAttribute("src", docImageSrc(id));
+  img.setAttribute("alt", (node.getAttribute("alt") ?? "").slice(0, 200));
+  const size = node.getAttribute("data-size") ?? "";
+  if (IMAGE_SIZES.includes(size)) img.setAttribute("data-size", size);
+  // Ảnh đứng riêng một dòng: bấm canh giữa hay canh phải khi đang chọn ảnh thì trình duyệt ghi lên chính thẻ ảnh.
+  const align = (node as HTMLElement).style.textAlign;
+  if (align === "center" || align === "right") img.style.textAlign = align;
+  return img;
+}
 
 function cleanInto(source: Node, out: Node, doc: Document) {
   for (const node of [...source.childNodes]) {
@@ -84,6 +114,11 @@ function cleanInto(source: Node, out: Node, doc: Document) {
     }
     if (!(node instanceof HTMLElement)) continue; // ghi chú, thẻ lạ ngoài HTML
     if (DROP.has(node.tagName)) continue;
+    if (node.tagName === "IMG") {
+      const img = cleanImage(node, doc);
+      if (img) out.appendChild(img);
+      continue;
+    }
     const style = node.style;
     let tag: string | undefined = KEEP[node.tagName];
     // Google Docs bọc cả đoạn dán trong <b style="font-weight:normal">: không phải chữ đậm.
@@ -136,11 +171,11 @@ export function sanitizeHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
-/** Tài liệu chưa có chữ, bảng hay đường kẻ nào. */
+/** Tài liệu chưa có chữ, ảnh, bảng hay đường kẻ nào. */
 export function isEmptyHtml(html: string) {
   if (typeof window === "undefined") return !html.trim();
   const doc = new DOMParser().parseFromString(html, "text/html");
-  return !doc.body.textContent?.trim() && !doc.body.querySelector("table,hr");
+  return !doc.body.textContent?.trim() && !doc.body.querySelector("table,hr,img");
 }
 
 /** Hiện nội dung tài liệu (đã lọc). */
@@ -164,6 +199,8 @@ type Marks = {
   align: string;
   link: boolean;
   table: boolean;
+  /** Đang chọn một ảnh: cỡ của ảnh đó ("s", "m", "l"); null khi không chọn ảnh nào */
+  image: string | null;
 };
 const NO_MARKS: Marks = {
   bold: false,
@@ -176,6 +213,7 @@ const NO_MARKS: Marks = {
   align: "left",
   link: false,
   table: false,
+  image: null,
 };
 
 function Tool({
@@ -209,23 +247,32 @@ function Tool({
 
 const Gap = () => <span aria-hidden className="mx-1 h-6 w-px shrink-0 bg-border" />;
 
+const PICKED = "doc-img-picked";
+
 /**
  * Khung soạn thảo. `initial` chỉ đọc một lần lúc mở (đổi tài liệu thì đổi `key`); mỗi lần sửa gọi
  * `onChange` với HTML thô của khung, bên gọi lọc lại bằng `sanitizeHtml` trước khi lưu.
+ * Ảnh chèn vào được tải lên kho ảnh ngay; `onImage` báo mã từng ảnh để bên gọi dọn ảnh không dùng tới.
  */
 export function RichEditor({
   initial,
   label,
   onChange,
+  onImage,
 }: {
   initial: string;
   label: string;
   onChange: (html: string) => void;
+  onImage?: (id: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const saved = useRef<Range | null>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const picked = useRef<HTMLImageElement | null>(null);
   const [marks, setMarks] = useState(NO_MARKS);
   const [linking, setLinking] = useState<string | null>(null);
+  /** Số ảnh đang tải lên */
+  const [uploading, setUploading] = useState(0);
 
   useLayoutEffect(() => {
     if (box.current) box.current.innerHTML = sanitizeHtml(initial) || "<p><br></p>";
@@ -243,9 +290,26 @@ export function RichEditor({
     return hit && inside(hit) ? (hit as HTMLElement) : null;
   };
 
+  /** Ảnh đang được chọn: vùng chọn bao đúng một thẻ ảnh trong khung. */
+  const pickedImage = () => {
+    const sel = window.getSelection();
+    if (!sel?.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (range.startContainer !== range.endContainer || range.endOffset - range.startOffset !== 1)
+      return null;
+    const node = range.startContainer.childNodes[range.startOffset];
+    return node instanceof HTMLImageElement && inside(node) ? node : null;
+  };
+
   const refresh = () => {
     if (!inside(window.getSelection()?.anchorNode ?? null)) return;
     const on = (cmd: string) => document.queryCommandState(cmd);
+    const image = pickedImage();
+    if (picked.current !== image) {
+      picked.current?.classList.remove(PICKED);
+      image?.classList.add(PICKED);
+      picked.current = image;
+    }
     setMarks({
       bold: on("bold"),
       italic: on("italic"),
@@ -257,6 +321,7 @@ export function RichEditor({
       align: on("justifyCenter") ? "center" : on("justifyRight") ? "right" : "left",
       link: !!closest("a"),
       table: !!closest("table"),
+      image: image ? image.dataset.size || "l" : null,
     });
   };
   useEffect(() => {
@@ -304,6 +369,89 @@ export function RichEditor({
       a.textContent = url;
       run("insertHTML", a.outerHTML);
     } else run("createLink", url);
+  };
+
+  // --- Ảnh: tải lên kho ảnh rồi chèn vào chỗ con trỏ.
+  const rememberCaret = () => {
+    const sel = window.getSelection();
+    saved.current =
+      sel?.rangeCount && inside(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
+  };
+  const restoreCaret = () => {
+    const el = box.current;
+    if (!el) return;
+    el.focus();
+    let range = saved.current;
+    // Chưa đặt con trỏ lần nào, hoặc chỗ đó đã bị xoá: chèn vào cuối tài liệu.
+    if (!range || !el.contains(range.startContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+    }
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  };
+  const insertImages = async (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    if (!images.length) return;
+    if (images.length < files.length) toast("Chỉ chèn được tệp ảnh.", "error");
+    setUploading((n) => n + images.length);
+    for (const file of images) {
+      try {
+        const [id] = await savePhotos([await preparePhoto(file)]);
+        // Người dùng đã rời khung soạn (bấm Huỷ, chuyển trang) trong lúc chờ: thôi không chèn, bỏ luôn ảnh đó.
+        if (!box.current) return void deletePhotos([id]).catch(() => {});
+        onImage?.(id);
+        restoreCaret();
+        const img = document.createElement("img");
+        img.setAttribute("src", docImageSrc(id));
+        img.setAttribute("alt", "");
+        run("insertHTML", img.outerHTML);
+        // Chèn ở cuối một đoạn có chữ thì trình duyệt đặt ảnh ra ngoài mọi đoạn văn, con trỏ đứng trơ trọi sau
+        // ảnh và chữ gõ tiếp không thuộc đoạn nào. Bọc ảnh vào một đoạn riêng, con trỏ đứng sau ảnh trong đoạn đó.
+        const placed = box.current.querySelector(`img[src="${docImageSrc(id)}"]`);
+        if (placed && placed.parentNode === box.current) {
+          const p = document.createElement("p");
+          placed.replaceWith(p);
+          p.appendChild(placed);
+          const range = document.createRange();
+          range.selectNodeContents(p);
+          range.collapse(false);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          emit();
+        }
+        rememberCaret();
+      } catch {
+        toast(
+          file.name
+            ? `Không chèn được ảnh ${file.name}. Hãy thử lại.`
+            : "Không chèn được ảnh. Hãy thử lại.",
+          "error",
+        );
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+  };
+  const resizeImage = (size: string) => {
+    const img = picked.current;
+    if (!img) return;
+    if (size === "l") img.removeAttribute("data-size");
+    else img.dataset.size = size;
+    emit();
+  };
+  const removeImage = () => {
+    const parent = picked.current?.parentElement;
+    picked.current?.remove();
+    picked.current = null;
+    // Đoạn chỉ có mỗi ảnh đó thì thành một dòng trống để gõ tiếp, không để lại đoạn rỗng không đặt được con trỏ.
+    if (parent?.tagName === "P" && !parent.childNodes.length)
+      parent.appendChild(document.createElement("br"));
+    emit();
+    setMarks((m) => ({ ...m, image: null }));
   };
 
   // --- Bảng
@@ -454,6 +602,28 @@ export function RichEditor({
         <Tool icon={LinkIcon} label="Gắn liên kết" active={marks.link} onClick={openLink} />
         <Tool icon={TableIcon} label="Chèn bảng" disabled={marks.table} onClick={insertTable} />
         <Tool
+          icon={ImagePlusIcon}
+          label="Chèn ảnh"
+          onClick={() => {
+            rememberCaret();
+            filePicker.current?.click();
+          }}
+        />
+        <input
+          ref={filePicker}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          aria-label="Chọn ảnh để chèn vào tài liệu"
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            // Xoá lựa chọn để lần sau chọn lại đúng tệp đó vẫn chèn được.
+            e.target.value = "";
+            void insertImages(files);
+          }}
+        />
+        <Tool
           icon={RemoveFormattingIcon}
           label="Xoá định dạng"
           onClick={() => run("removeFormat")}
@@ -490,6 +660,53 @@ export function RichEditor({
             Xoá bảng
           </Button>
         </div>
+      )}
+
+      {marks.image && (
+        <div
+          role="toolbar"
+          aria-label="Sửa ảnh"
+          onMouseDown={(e) => e.preventDefault()}
+          className="flex flex-wrap items-center gap-1.5 border-b bg-secondary/50 px-2 py-1.5"
+        >
+          <span className="mr-1 text-sm font-medium">Ảnh:</span>
+          {(
+            [
+              ["s", "Nhỏ"],
+              ["m", "Vừa"],
+              ["l", "Lớn"],
+            ] as const
+          ).map(([size, name]) => (
+            <Button
+              key={size}
+              type="button"
+              variant="outline"
+              aria-pressed={marks.image === size}
+              className={cn(
+                tableButton,
+                marks.image === size && "border-primary bg-secondary text-secondary-foreground",
+              )}
+              onClick={() => resizeImage(size)}
+            >
+              {name}
+            </Button>
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            className={cn(tableButton, "text-destructive")}
+            onClick={removeImage}
+          >
+            <Trash2Icon />
+            Xoá ảnh
+          </Button>
+        </div>
+      )}
+
+      {uploading > 0 && (
+        <p role="status" className="border-b bg-secondary/50 px-3 py-1.5 text-sm">
+          Đang tải {uploading} ảnh lên…
+        </p>
       )}
 
       {linking !== null && (
@@ -537,17 +754,51 @@ export function RichEditor({
         spellCheck={false}
         className="doc-body min-h-96 px-5 py-5 outline-none md:px-10 md:py-8"
         onInput={emit}
-        onBlur={emit}
+        onBlur={() => {
+          // Rời khung soạn thì thôi chọn ảnh, để viền chọn không nằm lại trên ảnh.
+          picked.current?.classList.remove(PICKED);
+          picked.current = null;
+          setMarks((m) => (m.image ? { ...m, image: null } : m));
+          emit();
+        }}
         onPaste={(e) => {
           // Dán từ Word, Google Docs, web: chỉ giữ các định dạng được phép.
           e.preventDefault();
           const html = e.clipboardData.getData("text/html");
-          if (html) run("insertHTML", sanitizeHtml(html));
-          else run("insertText", e.clipboardData.getData("text/plain"));
+          const text = e.clipboardData.getData("text/plain");
+          const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+          // Ảnh chụp màn hình hay ảnh chép từ nơi khác (không kèm chữ): tải lên rồi chèn vào.
+          // Word chép chữ kèm một tấm ảnh của đoạn chữ đó, nên có chữ thì lấy chữ.
+          if (images.length && !text.trim()) {
+            rememberCaret();
+            void insertImages(images);
+          } else if (html) run("insertHTML", sanitizeHtml(html));
+          else run("insertText", text);
+        }}
+        onDragOver={(e) => {
+          if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const images = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+          if (!images.length) return;
+          // Thả tệp ảnh vào khung: chèn vào chỗ thả, không để trình duyệt mở tệp.
+          e.preventDefault();
+          const at = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+          saved.current = at && inside(at.startContainer) ? at : null;
+          void insertImages(images);
         }}
         onClick={(e) => {
+          const target = e.target as HTMLElement;
           // Đang soạn thì bấm vào liên kết không mở trang.
-          if ((e.target as HTMLElement).closest("a")) e.preventDefault();
+          if (target.closest("a")) e.preventDefault();
+          // Bấm vào ảnh là chọn ảnh đó, để đổi cỡ hoặc xoá.
+          if (target instanceof HTMLImageElement) {
+            const range = document.createRange();
+            range.selectNode(target);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          }
         }}
       />
     </div>

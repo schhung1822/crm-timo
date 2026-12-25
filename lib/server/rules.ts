@@ -22,7 +22,8 @@ export async function saveRules(input: unknown): Promise<AccessRules> {
 
 /**
  * Tên mọi tài khoản, để hiện người phụ trách đơn, chọn người giao đơn và chọn người nhắc tới trong nhật ký đơn.
- * Kèm việc từng người có xem được đơn đặt hàng không, để không nhắc người không mở được đơn.
+ * Kèm việc từng người có xem được đơn đặt hàng không, để không nhắc người không mở được đơn; và có vào được
+ * mục Tài liệu không, để hộp phân quyền tài liệu chỉ gợi ý người mở được tài liệu.
  */
 export async function listStaff(): Promise<StaffMember[]> {
   const [{ rows }, matrix, rules] = await Promise.all([
@@ -38,6 +39,7 @@ export async function listStaff(): Promise<StaffMember[]> {
       role,
       active: r.active,
       seesOrders: role === "owner" || matrix[role].orders !== "none",
+      seesDocs: role === "owner" || matrix[role].docs !== "none",
       ownOrdersOnly: role === "sales" && rules.salesOwnOrders,
     };
   });

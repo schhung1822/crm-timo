@@ -3,16 +3,20 @@ import { connection } from "next/server";
 import { MAX_FILE } from "@/lib/api";
 import { bytesOf, deleteBlobs, exportFiles, parseDataUrl, safeType } from "@/lib/server/blobs";
 import { HttpError, transaction } from "@/lib/server/db";
+import { filesOfOthers } from "@/lib/server/docs";
 import { fail, json, readJson } from "@/lib/server/http";
 import { requireUser } from "@/lib/server/auth";
 
-// Kho tệp tài liệu chỉ chủ xưởng được tải lên, xoá và xuất; người khác đọc từng tệp qua /api/files/<mã>.
+// Ai vào được mục Tài liệu cũng tải tệp lên được (để tạo tài liệu của mình) và xoá được tệp của tài liệu mình tạo;
+// nạp, xuất và dọn hàng loạt chỉ dành cho chủ xưởng. Đọc từng tệp qua /api/files/<mã>, theo quyền của tài liệu.
 const OWNER = { roles: ["owner" as const] };
+const NO_DOCS = "Tài khoản của bạn chưa được vào mục Tài liệu.";
 
 /** POST (multipart: nhiều trường `file`) → { ids } theo đúng thứ tự gửi. */
 export async function POST(req: Request) {
   try {
-    await requireUser(req, OWNER);
+    const { user } = await requireUser(req);
+    if (user.permissions.docs === "none") throw new HttpError(403, NO_DOCS, { code: "forbidden" });
     const entries = (await req.formData()).getAll("file");
     if (!entries.length) throw new HttpError(400, "Chưa có tệp nào.");
     const files: { id: string; type: string; data: Buffer }[] = [];
@@ -69,8 +73,21 @@ export async function GET(req: Request) {
 /** DELETE { ids } hoặc { keep }. */
 export async function DELETE(req: Request) {
   try {
-    await requireUser(req, OWNER);
-    await deleteBlobs("files", await readJson(req));
+    const body = await readJson(req);
+    // `{ keep }` xoá mọi tệp ngoài danh sách nên chỉ chủ xưởng; `{ ids }` xoá đúng các tệp đó.
+    const bulk = !!body && typeof body === "object" && "keep" in body;
+    const { user } = await requireUser(req, bulk ? OWNER : {});
+    if (user.role !== "owner") {
+      if (user.permissions.docs === "none") throw new HttpError(403, NO_DOCS, { code: "forbidden" });
+      const ids = (body as { ids?: unknown } | null)?.ids;
+      const list = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+      // Tệp đang thuộc tài liệu của người khác thì không xoá được, dù biết mã.
+      if ((await filesOfOthers(user, list)).length)
+        throw new HttpError(403, "Tệp này thuộc tài liệu của người khác nên bạn không xoá được.", {
+          code: "forbidden",
+        });
+    }
+    await deleteBlobs("files", body);
     return json({ ok: true });
   } catch (e) {
     return fail(e);

@@ -275,6 +275,14 @@ export type Doc = {
   shared: boolean;
   /** Vai trò được đọc khi không phải tài liệu chung, ngoài chủ xưởng */
   roles: Role[];
+  /** Tài khoản đã tạo tài liệu: cùng chủ xưởng toàn quyền với nó. null = tài liệu có từ trước, chỉ chủ xưởng quản lý */
+  authorId: number | null;
+  /** Tài khoản được đọc thêm, ngoài các vai trò ở `roles` */
+  viewers: number[];
+  /** Vai trò được sửa nội dung (đã gồm quyền đọc) */
+  editRoles: Role[];
+  /** Tài khoản được sửa nội dung (đã gồm quyền đọc) */
+  editors: number[];
   /** Ngày tải lên; với tài liệu soạn trên web là ngày sửa gần nhất */
   date: string;
 };

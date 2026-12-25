@@ -167,6 +167,38 @@
   background: var(--muted);
   font-weight: 600;
 }
+/*
+ * Ảnh chèn trong tài liệu: mỗi ảnh nằm riêng một dòng (bản PDF cũng in như vậy), theo canh lề của đoạn chứa nó,
+ * không bao giờ rộng hơn trang.
+ */
+.doc-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: 0.5em;
+  border-radius: 0.5rem;
+}
+.doc-body img[style*="text-align: center"],
+.doc-body [style*="text-align: center"] img {
+  margin-inline: auto;
+}
+.doc-body img[style*="text-align: right"],
+.doc-body [style*="text-align: right"] img {
+  margin-left: auto;
+}
+.doc-body img[data-size="s"] {
+  width: min(100%, 14rem);
+}
+.doc-body img[data-size="m"] {
+  width: min(100%, 26rem);
+}
+.doc-body[contenteditable] img {
+  cursor: pointer;
+}
+.doc-body img.doc-img-picked {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
 
 /*
  * Thanh cuộn gọn (`scroll-quiet`): mảnh, không có nút mũi tên, và chỉ hiện khi rê chuột vào khung bọc ngay ngoài
@@ -230,6 +262,9 @@
 .print-doc {
   page: doc;
   color: #000;
+}
+.print-doc img {
+  break-inside: avoid;
 }
 
 @media print {

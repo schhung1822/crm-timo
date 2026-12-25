@@ -89,7 +89,7 @@ async function prune(db: PoolClient, current: { photos: string[]; files: string[
  */
 export async function createBackup(auth: Auth, reason: BackupReason): Promise<BackupInfo> {
   // Đọc với vai trò chủ xưởng để bản chụp có đủ mọi thứ: tài liệu, giá nhập, nhà cung cấp, đơn của mọi người.
-  const { rev, data } = await loadBook("owner");
+  const { rev, data } = await loadBook({ id: auth.user.id, role: "owner" });
   if (!data) throw new HttpError(409, "Sổ chưa có dữ liệu nên không có gì để sao lưu.");
   const media = mediaIds(data);
   const who = [reason, auth.user.id, auth.user.displayName, auth.sessionId];

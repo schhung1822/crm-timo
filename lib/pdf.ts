@@ -11,6 +11,7 @@ import pdfMake from "pdfmake/build/pdfmake";
 import mark from "@/public/img/logo/timo-mark-red.png";
 import { colorCode, findColor, GRAY } from "./colors";
 import { date, num, today, toISODate } from "./format";
+import { asJpeg } from "./photos";
 import { headerLines } from "./slip-image";
 import type { Data, Doc, Product } from "./types";
 
@@ -185,14 +186,23 @@ type Run = {
   color?: string;
 };
 type Marks = Omit<Run, "text">;
-type Runs = (Run | "\n")[];
+/** Một ảnh nằm giữa dòng chữ: khi ghép đoạn thì tách ra thành phần tử riêng. */
+type Pic = { img: Element };
+type Words = (Run | "\n")[];
+type Runs = (Run | "\n" | Pic)[];
+/** Ảnh đã đọc sẵn: nội dung để nhúng vào tệp và kích thước gốc tính bằng điểm ảnh. */
+type Loaded = { data: string; width: number; height: number };
 type Ctx = {
   pen: Pen;
   /** Bề ngang còn lại của khung đang chứa, để chia cột bảng */
   width: number;
   /** Các đoạn trống (chỉ có dấu xuống dòng), để cắt bỏ ở đầu và cuối tài liệu */
   blank: WeakSet<Part>;
+  /** Ảnh chèn trong tài liệu, theo địa chỉ ghi trong thẻ <img>; ảnh không đọc được thì không có ở đây */
+  images: Map<string, Loaded>;
 };
+
+const isPic = (run: Runs[number]): run is Pic => typeof run === "object" && "img" in run;
 
 const BLOCKS = new Set(["P", "H2", "H3", "UL", "OL", "LI", "BLOCKQUOTE", "HR", "TABLE"]);
 /** Thẻ của bảng nằm lạc ngoài bảng: bỏ vỏ, giữ nội dung. */
@@ -214,6 +224,9 @@ function inline(node: ChildNode, marks: Marks, out: Runs, pen: Pen) {
   switch (node.tagName) {
     case "BR":
       out.push("\n");
+      return;
+    case "IMG":
+      out.push({ img: node });
       return;
     case "STRONG":
       next = { ...marks, bold: true };
@@ -241,7 +254,7 @@ function inline(node: ChildNode, marks: Marks, out: Runs, pen: Pen) {
 }
 
 /** Ghép các mẩu chữ thành một đoạn, gộp khoảng trắng như trình duyệt. Đoạn không có chữ thì trả về null. */
-function join(runs: Runs): (Run | string)[] | null {
+function join(runs: Words): (Run | string)[] | null {
   const out: (Run | string)[] = [];
   let breaks = 0;
   /** Đang ở đầu dòng hoặc ngay sau một dấu cách: bỏ dấu cách đứng đầu mẩu kế tiếp */
@@ -272,11 +285,51 @@ function join(runs: Runs): (Run | string)[] | null {
   return out.length ? out : null;
 }
 
-const paragraph = (el: Element, ctx: Ctx) => {
+const runsOf = (el: Element, ctx: Ctx) => {
   const runs: Runs = [];
   for (const child of el.childNodes) inline(child, {}, runs, ctx.pen);
-  return join(runs);
+  return runs;
 };
+
+/** Bề ngang ảnh trên giấy ứng với cỡ chọn trong khung soạn (nhỏ 14rem, vừa 26rem), tính bằng point. */
+const IMAGE_WIDTH: Record<string, number> = { s: 168, m: 312 };
+/** Ảnh cao nhất được in, để luôn nằm gọn trong một trang. */
+const IMAGE_HEIGHT = 640;
+
+/** Ảnh chèn trong tài liệu: không rộng hơn khung chứa, không phóng to quá kích thước gốc. */
+function picture(el: Element, ctx: Ctx, style: Part): Part[] {
+  const pic = ctx.images.get(el.getAttribute("src") ?? "");
+  if (!pic) return [];
+  const limit = IMAGE_WIDTH[el.getAttribute("data-size") ?? ""] ?? Infinity;
+  // 1 điểm ảnh trên màn hình là 0,75 point trên giấy.
+  let width = Math.min(pic.width * 0.75, limit, ctx.width);
+  let height = (width * pic.height) / pic.width;
+  if (height > IMAGE_HEIGHT) {
+    width *= IMAGE_HEIGHT / height;
+    height = IMAGE_HEIGHT;
+  }
+  // Ảnh có canh lề riêng (ghi trên chính thẻ ảnh) thì theo đó, không thì theo đoạn chứa nó.
+  return [{ image: pic.data, width, height, margin: top(8), ...style, ...aligned(el) }];
+}
+
+/** Một dòng chữ có thể lẫn ảnh: chữ gom thành đoạn, mỗi ảnh là một phần tử riêng nằm giữa các đoạn. */
+function flow(runs: Runs, ctx: Ctx, style: Part = {}): Part[] {
+  const out: Part[] = [];
+  let words: Words = [];
+  const flush = () => {
+    const text = join(words);
+    words = [];
+    if (text) out.push({ text, margin: top(8), ...style });
+  };
+  for (const run of runs) {
+    if (isPic(run)) {
+      flush();
+      out.push(...picture(run.img, ctx, style));
+    } else words.push(run);
+  }
+  flush();
+  return out;
+}
 
 const aligned = (el: Element): Part => {
   const align = (el as HTMLElement).style.textAlign;
@@ -294,9 +347,8 @@ function blocks(parent: Element, ctx: Ctx): Part[] {
   const out: Part[] = [];
   let runs: Runs = [];
   const flush = () => {
-    const text = join(runs);
+    out.push(...flow(runs, ctx));
     runs = [];
-    if (text) out.push({ text, margin: top(8) });
   };
   for (const child of parent.childNodes) {
     const tag = child instanceof Element ? child.tagName : "";
@@ -326,8 +378,11 @@ function block(el: Element, ctx: Ctx): Part[] {
   switch (el.tagName) {
     case "H2":
     case "H3": {
-      const text = paragraph(el, ctx);
-      if (!text) return [];
+      const runs = runsOf(el, ctx);
+      // Ảnh nằm trong tiêu đề thì in ngay dưới dòng tiêu đề.
+      const pictures = runs.filter(isPic).flatMap((run) => picture(run.img, ctx, aligned(el)));
+      const text = join(runs.filter((run): run is Words[number] => !isPic(run)));
+      if (!text) return pictures;
       const big = el.tagName === "H2";
       return [
         {
@@ -340,6 +395,7 @@ function block(el: Element, ctx: Ctx): Part[] {
           margin: top(big ? 16 : 13),
           ...aligned(el),
         },
+        ...pictures,
       ];
     }
     case "UL":
@@ -362,9 +418,10 @@ function block(el: Element, ctx: Ctx): Part[] {
       return table(el, ctx);
     default: {
       // Đoạn văn, và mục danh sách nằm lạc ngoài danh sách.
-      const text = paragraph(el, ctx);
-      const part: Part = { text: text ?? " ", margin: top(8), ...aligned(el) };
-      if (!text) ctx.blank.add(part);
+      const parts = flow(runsOf(el, ctx), ctx, aligned(el));
+      if (parts.length) return parts;
+      const part: Part = { text: " ", margin: top(8), ...aligned(el) };
+      ctx.blank.add(part);
       return [part];
     }
   }
@@ -458,8 +515,10 @@ function table(el: Element, ctx: Ctx): Part[] {
     if (cell.cols > 1) continue;
     const text = (cell.el.textContent ?? "").trim();
     const longest = Math.max(0, ...text.split(/\s+/).map((word) => word.length));
-    min[cell.col] = Math.max(min[cell.col], Math.min(longest, 16) + 1);
-    max[cell.col] = Math.max(max[cell.col], Math.min(text.length, 70) + 1);
+    // Ô có ảnh thì cần bề ngang đủ để ảnh không bé tí.
+    const pictured = cell.el.querySelector("img") ? 1 : 0;
+    min[cell.col] = Math.max(min[cell.col], Math.min(longest, 16) + 1, pictured * 14);
+    max[cell.col] = Math.max(max[cell.col], Math.min(text.length, 70) + 1, pictured * 34);
   }
   const room = Math.max(ctx.width - width * pad * 2 - (width + 1) * BORDER, width * 8) / letter;
   let widths: number[];
@@ -497,14 +556,55 @@ function table(el: Element, ctx: Ctx): Part[] {
   ];
 }
 
+/** Ảnh nhúng vào tệp rộng tối đa chừng này điểm ảnh: đủ nét khi in khổ A4 mà tệp không quá nặng. */
+const IMAGE_PIXELS = 1400;
+
+/**
+ * Đọc sẵn mọi ảnh trong tài liệu (từ kho ảnh của ứng dụng) để nhúng vào tệp. Ảnh nào không đọc được (đã bị
+ * xoá, mất mạng) thì bỏ qua, tệp vẫn có đủ chữ.
+ */
+async function loadImages(root: Element) {
+  const out = new Map<string, Loaded>();
+  const sources = new Set([...root.querySelectorAll("img")].map((img) => img.getAttribute("src") ?? ""));
+  for (const src of sources) {
+    if (!src) continue;
+    try {
+      const res = await fetch(src);
+      if (!res.ok) continue;
+      const bitmap = await createImageBitmap(await res.blob());
+      try {
+        const scale = Math.min(1, IMAGE_PIXELS / bitmap.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const pen = canvas.getContext("2d")!;
+        pen.fillStyle = "#fff";
+        pen.fillRect(0, 0, canvas.width, canvas.height);
+        pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        out.set(src, {
+          data: canvas.toDataURL("image/jpeg", 0.85),
+          width: bitmap.width,
+          height: bitmap.height,
+        });
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Ảnh hỏng hoặc mất mạng: tệp không có ảnh này.
+    }
+  }
+  return out;
+}
+
 /**
  * Tệp PDF của một tài liệu soạn trên web. `html` là nội dung đã qua `sanitizeHtml`
- * (components/app/rich-text.tsx), nên chỉ gồm các thẻ định dạng được phép.
+ * (components/app/rich-text.tsx), nên chỉ gồm các thẻ định dạng được phép, và ảnh chỉ trỏ vào kho ảnh của ứng dụng.
  */
 export async function textDoc(doc: Pick<Doc, "name" | "note" | "date">, html: string, shop: string) {
   const pen = cleaner();
-  const ctx: Ctx = { pen, width: WIDTH, blank: new WeakSet() };
-  const body = blocks(new DOMParser().parseFromString(html, "text/html").body, ctx);
+  const root = new DOMParser().parseFromString(html, "text/html").body;
+  const ctx: Ctx = { pen, width: WIDTH, blank: new WeakSet(), images: await loadImages(root) };
+  const body = blocks(root, ctx);
   // Dòng trống ở đầu và cuối tài liệu (khung soạn hay để lại) không đáng chiếm chỗ trên giấy.
   while (body.length && ctx.blank.has(body[0])) body.shift();
   while (body.length && ctx.blank.has(body.at(-1)!)) body.pop();
@@ -606,6 +706,8 @@ async function logoImage(id: string) {
       const res = await fetch(src);
       const blob = res.ok ? await res.blob() : null;
       if (blob && /^image\/(jpeg|png)$/.test(blob.type)) return await dataUrl(blob);
+      // Logo lưu dạng WebP, mà tệp PDF chỉ nhúng được JPEG và PNG: đổi sang JPEG.
+      if (blob?.type === "image/webp") return await dataUrl(await asJpeg(blob));
     } catch {
       // Mất mạng: thử ảnh kế tiếp, cùng lắm thì tệp không có logo.
     }

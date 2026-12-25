@@ -30,6 +30,8 @@ export type StaffMember = {
   active: boolean;
   /** Được vào mục Đặt hàng */
   seesOrders: boolean;
+  /** Được vào mục Tài liệu, tức là chia sẻ tài liệu cho người này thì họ mở được */
+  seesDocs: boolean;
   /** Chỉ thấy đơn mình phụ trách (nhân viên Bán hàng, khi chủ xưởng bật quy tắc này) */
   ownOrdersOnly: boolean;
 };

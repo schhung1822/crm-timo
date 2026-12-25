@@ -6,6 +6,7 @@ import {
   CameraIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  DownloadIcon,
   ImagePlusIcon,
   Trash2Icon,
   XIcon,
@@ -14,7 +15,8 @@ import { Photo } from "@/app/(app)/dat-hang/photos";
 import { Confirm, DetailDialog, useLast } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { deletePhotos, preparePhoto, savePhotos, type Picture } from "@/lib/photos";
+import { deletePhotos, photoAsJpeg, preparePhoto, savePhotos, type Picture } from "@/lib/photos";
+import { downloadFile } from "@/lib/share";
 import { attempt } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Data } from "@/lib/types";
@@ -229,7 +231,23 @@ function Viewer({
   const [zoomed, setZoomed] = useState<string | null>(null);
   const zoom = zoomed === id;
   const [asking, setAsking] = useState(false);
+  const [saving, setSaving] = useState(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
+
+  // Ảnh lưu trên máy chủ ở dạng WebP; tải về thì đổi sang JPG, loại ảnh máy nào cũng mở được.
+  const download = async () => {
+    setSaving(true);
+    try {
+      const jpeg = await photoAsJpeg(id);
+      if (!jpeg) return toast("Ảnh không còn trên máy chủ.", "error");
+      const name = `${title}${many ? ` ${index + 1}` : ""}`.replace(/[\\/:*?"<>|]+/g, "-").trim();
+      downloadFile(jpeg, `${name || "anh"}.jpg`);
+    } catch {
+      toast("Chưa tải được ảnh. Thử lại.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const step = (by: number) => onIndex((index + by + photos.length) % photos.length);
 
@@ -318,14 +336,20 @@ function Viewer({
         )}
       </div>
 
+      <div className="flex justify-end gap-2 border-t p-3">
+        <Button variant="outline" size="lg" disabled={saving} onClick={download}>
+          <DownloadIcon />
+          {saving ? "Đang tải…" : "Tải ảnh (JPG)"}
+        </Button>
+        {onRemove && (
+          <Button variant="destructive" size="lg" onClick={() => setAsking(true)}>
+            <Trash2Icon />
+            Xoá ảnh
+          </Button>
+        )}
+      </div>
       {onRemove && (
         <>
-          <div className="flex justify-end border-t p-3">
-            <Button variant="destructive" size="lg" onClick={() => setAsking(true)}>
-              <Trash2Icon />
-              Xoá ảnh
-            </Button>
-          </div>
           <Confirm
             open={asking}
             onOpenChange={setAsking}

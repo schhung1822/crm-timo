@@ -11,6 +11,7 @@ import {
   replacesBook,
 } from "@/lib/server/book";
 import { HttpError } from "@/lib/server/db";
+import { foreignDocChange } from "@/lib/server/docs";
 import { fail, json, readJson } from "@/lib/server/http";
 import { notifyOrders, orderHeads, unreadCount } from "@/lib/server/notify";
 import { orderStaff, receiptOrders } from "@/lib/server/rules";
@@ -66,7 +67,7 @@ export async function GET(req: Request) {
       if (rev === since) return json({ rev, unchanged: true, user, unread });
     }
     const book = await loadBook(
-      user.role,
+      { id: user.id, role: user.role },
       user.permissions.docs !== "none",
       user.ownOrdersOnly ? user.id : null,
     );
@@ -94,7 +95,8 @@ const SETTING_KEYS = [
 
 /**
  * POST /api/data  { base, meta, tables } → { rev }; 409 nếu `base` không còn là phiên bản hiện tại.
- * Ngoài chủ xưởng, phần sổ bị đổi phải nằm trong quyền "Sửa" của vai trò (lib/permissions.ts).
+ * Ngoài chủ xưởng, phần sổ bị đổi phải nằm trong quyền "Sửa" của vai trò (lib/permissions.ts); riêng tài liệu
+ * thì kiểm theo quyền của từng tài liệu (lib/server/docs.ts).
  * Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục bản cũ) chỉ chủ xưởng làm được, và chỉ ngay sau khi nhập lại
  * mật khẩu để máy chủ chụp lại sổ sắp bị thay (POST /api/backups).
  * Ghi xong thì báo cho người liên quan nếu có đơn mới, đơn sang bước khác hay đổi người phụ trách.
@@ -145,6 +147,9 @@ export async function POST(req: Request) {
       if (problem) throw new HttpError(403, problem, { code: "forbidden" });
       const foreign = user.ownOrdersOnly ? await foreignOrderChange(user, commit) : null;
       if (foreign) throw new HttpError(403, foreign, { code: "forbidden" });
+      // Tài liệu: tạo thì ai vào được mục cũng làm được, còn sửa, đổi quyền, xoá thì theo quyền của từng tài liệu.
+      const doc = await foreignDocChange(user, commit.tables.docs);
+      if (doc) throw new HttpError(403, doc, { code: "forbidden" });
     }
     // Đọc tình trạng các đơn sắp bị ghi đè để sau khi ghi biết đơn nào vừa đổi bước hay đổi người phụ trách.
     // Tạo sổ lần đầu (base = 0) là nạp dữ liệu hàng loạt, không báo.

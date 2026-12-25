@@ -19,11 +19,27 @@ import { useCanSee } from "@/components/app/access";
 import { Empty, goldButton, PageTitle, SearchInput, useLast } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { DOC_TEMPLATES } from "@/lib/doc-templates";
-import { canRead, fileSize, readers, ROLE_LABEL } from "@/lib/docs";
+import {
+  accessSummary,
+  canEdit,
+  canManage,
+  canRead,
+  fileSize,
+  grantedPeople,
+  ROLE_LABEL,
+} from "@/lib/docs";
 import { date, fold, matches, num } from "@/lib/format";
+import { staffName, useStaff } from "@/lib/staff";
 import { useData } from "@/lib/store";
 import type { Doc } from "@/lib/types";
-import { ComposeDialog, DocDialog, UploadDialog } from "./dialogs";
+import {
+  ComposeDialog,
+  DocDialog,
+  freshDoc,
+  UploadDialog,
+  useAuthorName,
+  useReader,
+} from "./dialogs";
 
 const iconOf = (doc: Doc) =>
   doc.kind === "text"
@@ -58,9 +74,28 @@ export function DocsView() {
     [],
   );
 
+  const me = useReader();
+  const authorName = useAuthorName();
+  const staff = useStaff();
   const { role } = data;
   const owner = role === "owner";
-  const allowed = data.docs.filter((d) => canRead(d, role)).reverse();
+  const allowed = me ? data.docs.filter((d) => canRead(d, me)).reverse() : [];
+  /** Dòng nhỏ dưới tên: ai tạo (nếu không phải mình), và mình có quyền gì với tài liệu đó. */
+  const standing = (doc: Doc) => {
+    if (!me) return "";
+    const mine = doc.authorId === me.id || (doc.authorId === null && owner);
+    const parts = mine ? [] : [`Người tạo: ${authorName(doc)}`];
+    // Dòng này ngắn: cấp riêng cho tới hai người thì ghi tên, nhiều hơn thì ghi số người.
+    if (canManage(doc, me))
+      parts.push(
+        accessSummary(
+          doc,
+          grantedPeople(doc).length <= 2 ? (id) => staffName(staff, id) : undefined,
+        ),
+      );
+    else if (canEdit(doc, me)) parts.push("Bạn được sửa");
+    return parts.join(". ");
+  };
   const shown = allowed.filter((d) => matches(query, d.name, d.fileName, d.note));
   const open = allowed.find((d) => d.id === openId && d.kind === "file") ?? null;
   const last = useLast(open);
@@ -83,21 +118,19 @@ export function DocsView() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <p className="text-sm text-muted-foreground">
           {owner
-            ? "Bạn là chủ xưởng nên thấy mọi tài liệu."
-            : `Bạn đang xem tài liệu dành cho vai trò ${ROLE_LABEL[role]}.`}
+            ? "Bạn là chủ xưởng nên thấy và sửa được mọi tài liệu."
+            : `Bạn thấy tài liệu mình tạo và tài liệu được chia sẻ cho bạn hoặc cho nhóm ${ROLE_LABEL[role]}.`}
         </p>
-        {owner && (
-          <div className="ml-auto flex flex-wrap gap-2">
-            <Button variant="outline" className="h-10 bg-card" onClick={() => setUploading(true)}>
-              <UploadIcon />
-              Tải tệp lên
-            </Button>
-            <Button className={cn(goldButton, "h-10")} onClick={() => setComposing("blank")}>
-              <PenLineIcon />
-              Soạn tài liệu
-            </Button>
-          </div>
-        )}
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button variant="outline" className="h-10 bg-card" onClick={() => setUploading(true)}>
+            <UploadIcon />
+            Tải tệp lên
+          </Button>
+          <Button className={cn(goldButton, "h-10")} onClick={() => setComposing("blank")}>
+            <PenLineIcon />
+            Soạn tài liệu
+          </Button>
+        </div>
       </div>
       <SearchInput
         label="Tìm tài liệu"
@@ -131,13 +164,14 @@ export function DocsView() {
             ? "Không có tài liệu nào khớp."
             : owner
               ? "Chưa có tài liệu. Bấm “Soạn tài liệu” để viết ngay trên web, hoặc “Tải tệp lên”."
-              : `Chưa có tài liệu nào cho vai trò ${ROLE_LABEL[role]}.`}
+              : "Chưa có tài liệu nào của bạn hay được chia sẻ cho bạn. Bấm “Soạn tài liệu” để viết ngay trên web, hoặc “Tải tệp lên”."}
         </Empty>
       ) : (
         <ul className="divide-y overflow-hidden rounded-xl border bg-card text-sm">
           {shown.map((doc) => {
             const Icon = iconOf(doc);
             const text = doc.kind === "text";
+            const who = standing(doc);
             const body = (
               <>
                 <span className={tile}>
@@ -149,7 +183,7 @@ export function DocsView() {
                     {text
                       ? `Soạn trên web, sửa lần cuối ${date(doc.date)}`
                       : `${fileSize(doc.size)}, ${date(doc.date)}`}
-                    {owner && `. ${readers(doc)}`}
+                    {who && `. ${who}`}
                   </span>
                 </span>
               </>
@@ -218,9 +252,12 @@ export function DocsView() {
         template={lastTemplate ?? undefined}
         onClose={() => setComposing(null)}
         // Tạo xong thì mở ngay tài liệu ở chế độ sửa.
-        onCreated={(id) => router.push(`/tai-lieu/${id}#sua`)}
+        onCreated={(id) => {
+          freshDoc.mark(id);
+          router.push(`/tai-lieu/${id}#sua`);
+        }}
       />
-      <DocDialog doc={last ?? null} open={!!open} owner={owner} onClose={() => setOpenId(null)} />
+      <DocDialog doc={last ?? null} open={!!open} onClose={() => setOpenId(null)} />
     </>
   );
 }

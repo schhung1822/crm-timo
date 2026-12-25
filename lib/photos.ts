@@ -5,11 +5,18 @@ import { asDataUrl, asJson, batches, blobOrNull, call, pooled } from "./api";
 /**
  * Ảnh phiếu và ảnh mã hàng. Sổ chỉ giữ mã ảnh; ảnh đã thu nhỏ nằm trong cơ sở dữ liệu của máy chủ.
  * Mã bắt đầu bằng `data:` là ảnh mẫu nằm ngay trong sổ.
+ *
+ * Ảnh lưu ở dạng WebP: cùng độ nét mà nhẹ hơn JPEG, nên cơ sở dữ liệu đỡ đầy và ảnh tải nhanh hơn. Ảnh có từ
+ * trước vẫn là JPEG. Tải ảnh về máy thì luôn ra JPEG (`photoAsJpeg`), vì máy nào, ứng dụng nào cũng mở được.
  */
 export type Picture = { full: Blob; thumb: Blob };
 export type PhotoBackup = { id: string; full: string; thumb: string };
 
-async function shrink(image: ImageBitmap, max: number, quality: number) {
+const WEBP = "image/webp";
+const JPEG = "image/jpeg";
+
+/** Vẽ ảnh lên khung, cạnh dài không quá `max`, trên nền trắng (ảnh nền trong suốt không ra nền đen). */
+function draw(image: ImageBitmap, max = Infinity) {
   const scale = Math.min(1, max / Math.max(image.width, image.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.width * scale));
@@ -18,28 +25,62 @@ async function shrink(image: ImageBitmap, max: number, quality: number) {
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob"))), "image/jpeg", quality),
+  return canvas;
+}
+
+const encode = (canvas: HTMLCanvasElement, type: string, quality: number) =>
+  new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob"))), type, quality),
   );
+
+/**
+ * Thu nhỏ rồi nén thành WebP. Trình duyệt không tự nén được WebP (Safari trên iPhone) trả về PNG khi được yêu
+ * cầu WebP: khi đó gửi JPEG như trước, máy chủ đổi sang WebP lúc nhận (app/api/photos/route.ts).
+ */
+async function shrink(image: ImageBitmap, max: number, quality: { webp: number; jpeg: number }) {
+  const canvas = draw(image, max);
+  const blob = await encode(canvas, WEBP, quality.webp);
+  return blob.type === WEBP ? blob : encode(canvas, JPEG, quality.jpeg);
 }
 
 /** Thu nhỏ ảnh chụp: bản xem đủ nét để đọc chữ viết tay, và bản nhỏ cho thẻ. */
 export async function preparePhoto(file: Blob): Promise<Picture> {
   const image = await createImageBitmap(file, { imageOrientation: "from-image" });
   try {
-    return { full: await shrink(image, 1800, 0.82), thumb: await shrink(image, 640, 0.75) };
+    return {
+      full: await shrink(image, 1800, { webp: 0.8, jpeg: 0.82 }),
+      thumb: await shrink(image, 640, { webp: 0.72, jpeg: 0.75 }),
+    };
   } finally {
     image.close();
   }
+}
+
+/** Bản JPEG của một ảnh. Ảnh đã là JPEG thì giữ nguyên, không nén lại. */
+export async function asJpeg(blob: Blob): Promise<Blob> {
+  if (blob.type === JPEG) return blob;
+  const image = await createImageBitmap(blob);
+  try {
+    return await encode(draw(image), JPEG, 0.92);
+  } finally {
+    image.close();
+  }
+}
+
+/** Bản xem của ảnh `id` dưới dạng JPEG, để tải về máy; null nếu ảnh không còn trên máy chủ. */
+export async function photoAsJpeg(id: string): Promise<Blob | null> {
+  const blob = await blobOrNull(await photoUrl(id, "full"));
+  return blob && asJpeg(blob);
 }
 
 /** Gửi ảnh lên máy chủ, trả về mã của từng ảnh theo đúng thứ tự. */
 export async function savePhotos(pictures: Picture[]) {
   if (!pictures.length) return [];
   const form = new FormData();
+  const name = (size: string, blob: Blob) => `${size}.${blob.type === WEBP ? "webp" : "jpg"}`;
   for (const p of pictures) {
-    form.append("full", p.full, "full.jpg");
-    form.append("thumb", p.thumb, "thumb.jpg");
+    form.append("full", p.full, name("full", p.full));
+    form.append("thumb", p.thumb, name("thumb", p.thumb));
   }
   const { ids } = await (await call("/api/photos", { method: "POST", body: form })).json();
   return ids as string[];
@@ -62,6 +103,9 @@ export async function keepOnlyPhotos(ids: string[]) {
   await call("/api/photos", { method: "DELETE", ...asJson({ keep: stored(ids) }) });
 }
 
+/** Bản sao lưu giữ ảnh đúng dạng đang lưu (WebP, hoặc JPEG với ảnh cũ), nên khôi phục lại không mất nét. */
+const typeOf = (blob: Blob) => (blob.type === WEBP ? WEBP : JPEG);
+
 /**
  * Đọc từng ảnh theo mã để đưa vào bản sao lưu. Mỗi ảnh là một lần hỏi riêng nên không có phản hồi nào quá lớn
  * (máy chủ giới hạn vài MB mỗi phản hồi). Ảnh không còn trên máy chủ thì bỏ qua; `onEach` báo tiến độ.
@@ -80,7 +124,11 @@ export async function exportPhotos(
       ),
     );
     if (full && thumb)
-      out.push({ id, full: await asDataUrl(full, "image/jpeg"), thumb: await asDataUrl(thumb, "image/jpeg") });
+      out.push({
+        id,
+        full: await asDataUrl(full, typeOf(full)),
+        thumb: await asDataUrl(thumb, typeOf(thumb)),
+      });
     onEach?.(++done, list.length);
   });
   return out;
@@ -91,7 +139,7 @@ export async function importPhotos(list: unknown) {
   const items = (list as PhotoBackup[]).filter(
     (p) =>
       typeof p?.id === "string" &&
-      [p.full, p.thumb].every((u) => typeof u === "string" && u.startsWith("data:image/jpeg")),
+      [p.full, p.thumb].every((u) => typeof u === "string" && /^data:image\/(jpeg|webp)[;,]/.test(u)),
   );
   for (const batch of batches(items, (p) => p.full.length + p.thumb.length))
     await call("/api/photos", { method: "PUT", ...asJson({ items: batch }) });

@@ -84,6 +84,10 @@ export function upgrade(old: Data): Data {
     x.shared ??= false;
     x.kind ??= "file";
     x.body ??= "";
+    x.authorId ??= null;
+    x.viewers ??= [];
+    x.editRoles ??= [];
+    x.editors ??= [];
   }
   return d;
 }
@@ -354,6 +358,16 @@ export function replaceData(next: Data) {
  */
 export async function replaceBook(next: Data): Promise<boolean> {
   replaceData(next);
+  const mine = cache;
+  await flush();
+  return !pending && cache === mine;
+}
+
+/**
+ * Chờ thay đổi vừa làm lên tới máy chủ. Trả về true khi máy chủ đã nhận; false nếu máy chủ từ chối (sổ đã được
+ * tải lại) hoặc đang mất mạng. Dùng trước khi dọn ảnh, tệp mà thay đổi đó vừa bỏ, để không xoá thứ sổ còn dùng.
+ */
+export async function whenSaved(): Promise<boolean> {
   const mine = cache;
   await flush();
   return !pending && cache === mine;
