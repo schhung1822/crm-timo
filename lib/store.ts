@@ -6,6 +6,7 @@ import { ApiError, asJson, call } from "./api";
 import { addSampleDocs } from "./docs";
 import { listColors } from "./colors";
 import { readLegacy, retireLegacy, uploadLegacyMedia } from "./legacy";
+import { noteUnread } from "./notify";
 import { upgradeOrder } from "./orders";
 import { forbiddenChange, rollChanges, sectionInfo, sectionOfPath } from "./permissions";
 import { addSampleOrders, emptyData, sampleData, seedPalette } from "./sample";
@@ -134,7 +135,14 @@ function adopt(nextRev: number, data: Data) {
 // Nói chuyện với máy chủ
 // ---------------------------------------------------------------------------
 
-type Book = { rev: number; data?: Data | null; unchanged?: boolean; user?: SessionUser };
+type Book = {
+  rev: number;
+  data?: Data | null;
+  unchanged?: boolean;
+  user?: SessionUser;
+  /** Số thông báo chưa đọc của người này, cho cái chuông (xem lib/notify.ts) */
+  unread?: number;
+};
 
 const fetchBook = async (since = 0): Promise<Book> =>
   (await call(since ? `/api/data?since=${since}` : "/api/data")).json();
@@ -253,6 +261,7 @@ async function load() {
   try {
     const book = await fetchBook();
     setUser(book.user);
+    noteUnread(book.unread);
     if (book.data) adopt(book.rev, book.data);
     else await bootstrap();
     offline = false;
@@ -279,6 +288,7 @@ async function refresh() {
     const scopeBefore = scopeOf(user);
     let book = await fetchBook(rev);
     setUser(book.user);
+    noteUnread(book.unread);
     // Máy chủ gửi phần sổ tuỳ người xem (tài liệu theo vai trò, đơn của riêng mình…): phạm vi đó đổi
     // thì sổ gửi về khác đi dù phiên bản không đổi, nên lấy lại cả sổ.
     if (book.unchanged && scopeBefore && scopeOf(user) !== scopeBefore) book = await fetchBook();

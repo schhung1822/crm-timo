@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { requireUser } from "@/lib/server/auth";
 import {
   commitBook,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/server/book";
 import { HttpError } from "@/lib/server/db";
 import { fail, json, readJson } from "@/lib/server/http";
+import { notifyOrders, orderHeads, unreadCount } from "@/lib/server/notify";
 import { orderStaff, receiptOrders } from "@/lib/server/rules";
 import type { SessionUser } from "@/lib/account";
 import { forbiddenChange, rollChanges, seesFabricCost } from "@/lib/permissions";
@@ -47,24 +49,26 @@ async function foreignOrderChange(user: SessionUser, commit: Commit): Promise<st
 }
 
 /**
- * GET /api/data            → { rev, data, user }; rev = 0 và data = null nếu chưa có sổ.
- * GET /api/data?since=<n>  → { rev, unchanged: true, user } nếu sổ vẫn ở phiên bản n, để máy khách hỏi nhẹ.
+ * GET /api/data            → { rev, data, user, unread }; rev = 0 và data = null nếu chưa có sổ.
+ * GET /api/data?since=<n>  → { rev, unchanged: true, user, unread } nếu sổ vẫn ở phiên bản n, để máy khách hỏi nhẹ.
  * `user` (kèm vai trò và quyền theo mục) luôn kèm theo để quyền mới có hiệu lực ở lần hỏi kế tiếp.
+ * `unread` là số thông báo chưa đọc, đi nhờ lần hỏi này để cái chuông không phải hỏi riêng.
  */
 export async function GET(req: Request) {
   try {
     const { user } = await requireUser(req);
     const since = Number(new URL(req.url).searchParams.get("since"));
+    const unread = await unreadCount(user.id);
     if (since > 0) {
       const rev = await currentRev();
-      if (rev === since) return json({ rev, unchanged: true, user });
+      if (rev === since) return json({ rev, unchanged: true, user, unread });
     }
     const book = await loadBook(
       user.role,
       user.permissions.docs !== "none",
       user.ownOrdersOnly ? user.id : null,
     );
-    return json({ ...book, user });
+    return json({ ...book, user, unread });
   } catch (e) {
     return fail(e);
   }
@@ -89,6 +93,7 @@ const SETTING_KEYS = [
 /**
  * POST /api/data  { base, meta, tables } → { rev }; 409 nếu `base` không còn là phiên bản hiện tại.
  * Ngoài chủ xưởng, phần sổ bị đổi phải nằm trong quyền "Sửa" của vai trò (lib/permissions.ts).
+ * Ghi xong thì báo cho người liên quan nếu có đơn mới, đơn sang bước khác hay đổi người phụ trách.
  */
 export async function POST(req: Request) {
   try {
@@ -125,9 +130,14 @@ export async function POST(req: Request) {
       const foreign = user.ownOrdersOnly ? await foreignOrderChange(user, commit) : null;
       if (foreign) throw new HttpError(403, foreign, { code: "forbidden" });
     }
-    return json({
-      rev: await commitBook(commit, { keepFabricCost: !seesFabricCost(user.role) }),
-    });
+    // Đọc tình trạng các đơn sắp bị ghi đè để sau khi ghi biết đơn nào vừa đổi bước hay đổi người phụ trách.
+    // Tạo sổ lần đầu (base = 0) là nạp dữ liệu hàng loạt, không báo.
+    const orders = commit.base > 0 ? (commit.tables.orders?.upsert ?? []) : [];
+    const before = orders.length ? await orderHeads(orders.map((o) => o.id)).catch(() => null) : null;
+    const rev = await commitBook(commit, { keepFabricCost: !seesFabricCost(user.role) });
+    // Gửi sau khi đã trả lời, để việc lưu sổ không phải chờ dịch vụ thông báo đẩy.
+    if (before) after(() => notifyOrders(user, before, orders));
+    return json({ rev });
   } catch (e) {
     return fail(e);
   }

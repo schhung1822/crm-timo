@@ -209,7 +209,17 @@ export type Order = {
   /** Tài khoản phụ trách đơn (mặc định là người lên đơn); null = chưa giao cho ai */
   staffId: number | null;
   /** Nhật ký: mỗi mục là một lần đổi trạng thái, một ghi chú, hoặc ảnh xác minh của một chặng */
-  log: { at: string; stage?: Stage; text?: string; proof?: Stage; photos?: string[] }[];
+  log: {
+    at: string;
+    stage?: Stage;
+    text?: string;
+    proof?: Stage;
+    photos?: string[];
+    /** Tài khoản đã ghi ghi chú này */
+    authorId?: number;
+    /** Những tài khoản được nhắc tới (gõ @) trong ghi chú; họ nhận thông báo */
+    mentions?: number[];
+  }[];
 };
 
 export type Label = { id: number; name: string; hex: string };

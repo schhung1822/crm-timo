@@ -2,6 +2,7 @@
 
 import { ApiError, asJson, call, failure, onAuthError } from "./api";
 import { CHANGE_PASSWORD_PATH, LOGIN_PATH, safeNext, withNext, type SessionUser } from "./account";
+import { clearBadge } from "./notify";
 
 /**
  * Phía trình duyệt của đăng nhập. Cookie phiên là httpOnly nên trang không đọc được; mọi việc đều
@@ -51,6 +52,8 @@ export async function signOut() {
   } catch {
     // Máy chủ không trả lời cũng cứ về trang đăng nhập; cookie sẽ tự hết hạn hoặc bị từ chối ở lần sau.
   }
+  // Đăng xuất thì máy chủ thôi gửi thông báo đẩy tới thiết bị này; xoá luôn con số trên biểu tượng ứng dụng.
+  clearBadge();
   location.replace(LOGIN_PATH);
 }
 

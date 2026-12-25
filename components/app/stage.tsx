@@ -17,8 +17,6 @@ export const STAGE_TONE: Record<
     dot: string;
     /** Nhãn chữ trên nền nhạt */
     badge: string;
-    /** Viền trên của cột ở bảng kéo thả */
-    bar: string;
     /** Ô chọn trạng thái */
     field: string;
   }
@@ -26,31 +24,26 @@ export const STAGE_TONE: Record<
   new: {
     dot: "bg-slate-500",
     badge: "bg-slate-100 text-slate-700",
-    bar: "border-t-slate-400",
     field: "border-slate-300 bg-slate-50 text-slate-800",
   },
   reported: {
     dot: "bg-sky-500",
     badge: "bg-sky-100 text-sky-800",
-    bar: "border-t-sky-500",
     field: "border-sky-300 bg-sky-50 text-sky-900",
   },
   gathered: {
     dot: "bg-violet-500",
     badge: "bg-violet-100 text-violet-800",
-    bar: "border-t-violet-500",
     field: "border-violet-300 bg-violet-50 text-violet-900",
   },
   arrived: {
     dot: "bg-amber-500",
     badge: "bg-amber-100 text-amber-900",
-    bar: "border-t-amber-500",
     field: "border-amber-300 bg-amber-50 text-amber-900",
   },
   done: {
     dot: "bg-emerald-500",
     badge: "bg-emerald-100 text-emerald-800",
-    bar: "border-t-emerald-500",
     field: "border-emerald-300 bg-emerald-50 text-emerald-900",
   },
 };

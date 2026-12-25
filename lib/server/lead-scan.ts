@@ -20,6 +20,8 @@ import {
   listSources,
   loadLeadSettings,
 } from "./leads";
+import { notifyLeads } from "./notify";
+import { notifyNewLeads } from "./zalo";
 
 /**
  * Một lượt quét lead:
@@ -27,6 +29,8 @@ import {
  *   2. Bỏ những bài đã đọc ở lượt trước.
  *   3. Gửi bài mới cho AI trên kie.ai phân loại: cần mua / quảng cáo, mời hàng / khác.
  *   4. Lưu bài cần mua thành lead, tách số điện thoại, chia cho nhân viên Bán hàng nếu đã bật.
+ *   5. Báo số lead mới của từng người vào nhóm Zalo nếu đã bật (xem zalo.ts), và vào chuông thông báo của từng
+ *      nhân viên được chia cùng chủ xưởng (xem notify.ts).
  *
  * Khoá API chỉ đọc từ biến môi trường ở máy chủ (APIFY_TOKEN, KIE_API_KEY), không lưu vào cơ sở dữ liệu
  * và không gửi ra trình duyệt.
@@ -678,8 +682,8 @@ export async function executeRun(runId: number): Promise<ScanResult> {
 
     // 4. Lưu: mọi bài đã đọc vào lead_seen, bài cần mua thành lead, rồi chia cho nhân viên nếu đã bật.
     const kept = new Map<number, number>();
+    const newIds: number[] = [];
     await transaction(async (db) => {
-      const newIds: number[] = [];
       for (const { post, source, verdict } of classified) {
         await db.query(
           "INSERT INTO lead_seen (post_key, verdict) VALUES ($1, $2) ON CONFLICT (post_key) DO NOTHING",
@@ -736,6 +740,12 @@ export async function executeRun(runId: number): Promise<ScanResult> {
         );
       }
     });
+
+    // 5. Lead đã lưu và chia xong: báo vào nhóm Zalo. Gửi hỏng thì chỉ ghi vào nhật ký lượt quét.
+    const unsent = await notifyNewLeads(newIds, settings);
+    if (unsent) problems.push(unsent);
+    // Báo vào chuông (và điện thoại) của từng nhân viên được chia và của chủ xưởng. Không bao giờ ném lỗi.
+    await notifyLeads(newIds, { summary: true });
   } catch (e) {
     problems.push(messageOf(e));
   }

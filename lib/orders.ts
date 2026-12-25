@@ -502,9 +502,24 @@ export function setOrderSupply(
   return order;
 }
 
-export function commentOrder(d: Data, id: number, text: string) {
+/**
+ * Ghi một ghi chú vào nhật ký đơn. `authorId` là người ghi; `mentions` là những người được nhắc tên trong
+ * ghi chú (gõ @), máy chủ sẽ gửi thông báo cho họ khi lưu sổ.
+ */
+export function commentOrder(
+  d: Data,
+  id: number,
+  text: string,
+  { authorId, mentions = [] }: { authorId?: number; mentions?: number[] } = {},
+) {
   need(text.trim(), "Chưa nhập ghi chú.");
-  find(d, id).log.push({ at: now(), text: text.trim() });
+  const who = [...new Set(mentions)];
+  find(d, id).log.push({
+    at: now(),
+    text: text.trim(),
+    ...(authorId !== undefined && { authorId }),
+    ...(who.length > 0 && { mentions: who }),
+  });
 }
 
 export function addProof(d: Data, id: number, stage: Stage, photos: string[]) {

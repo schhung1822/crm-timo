@@ -22,8 +22,17 @@ export type AccessRules = {
   salesOwnOrders: boolean;
 };
 
-/** Tên một tài khoản, để hiện người phụ trách đơn. */
-export type StaffMember = { id: number; displayName: string; role: Role; active: boolean };
+/** Tên một tài khoản, để hiện người phụ trách đơn và chọn người nhắc tới trong nhật ký đơn. */
+export type StaffMember = {
+  id: number;
+  displayName: string;
+  role: Role;
+  active: boolean;
+  /** Được vào mục Đặt hàng */
+  seesOrders: boolean;
+  /** Chỉ thấy đơn mình phụ trách (nhân viên Bán hàng, khi chủ xưởng bật quy tắc này) */
+  ownOrdersOnly: boolean;
+};
 
 /** Một dòng trong danh sách tài khoản của quản trị viên. */
 export type UserRow = {

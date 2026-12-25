@@ -12,6 +12,18 @@ const nextConfig: NextConfig = {
   redirects: async () => [
     { source: "/mau-sac", destination: "/tai-lieu/bang-vai", permanent: false },
   ],
+  // Service worker nhận thông báo đẩy (public/sw.js): không lưu đệm để bản mới có hiệu lực ngay,
+  // và chỉ cho nó chạy mã của chính trang này.
+  headers: async () => [
+    {
+      source: "/sw.js",
+      headers: [
+        { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+        { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        { key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self'" },
+      ],
+    },
+  ],
   turbopack: {
     rules: {
       "*.css": {

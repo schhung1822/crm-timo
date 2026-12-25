@@ -168,6 +168,50 @@
   font-weight: 600;
 }
 
+/*
+ * Thanh cuộn gọn (`scroll-quiet`): mảnh, không có nút mũi tên, và chỉ hiện khi rê chuột vào khung bọc ngay ngoài
+ * nó mang lớp `scroll-quiet-host` (từng cột của bảng Kanban, và cả bảng với thanh cuộn ngang). Đặt điều kiện rê
+ * chuột ở khung bọc chứ không ở chính vùng cuộn, vì Chrome không vẽ lại thanh cuộn khi chỉ vùng cuộn đổi trạng thái.
+ * Chỉ áp dụng cho máy có chuột; điện thoại giữ thanh cuộn tự ẩn của hệ điều hành.
+ */
+@media (hover: hover) and (pointer: fine) {
+  /* Chrome, Edge, Safari */
+  .scroll-quiet::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scroll-quiet::-webkit-scrollbar-track,
+  .scroll-quiet::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .scroll-quiet::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: transparent;
+  }
+  .scroll-quiet-host:hover > .scroll-quiet::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--foreground) 28%, transparent);
+  }
+  .scroll-quiet::-webkit-scrollbar-thumb:hover,
+  .scroll-quiet::-webkit-scrollbar-thumb:active {
+    background: color-mix(in srgb, var(--foreground) 50%, transparent);
+  }
+  /* Firefox không có các phần tử giả ở trên: dùng thuộc tính chuẩn. */
+  @supports not selector(::-webkit-scrollbar) {
+    .scroll-quiet {
+      scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+    .scroll-quiet-host:hover > .scroll-quiet {
+      scrollbar-color: color-mix(in srgb, var(--foreground) 28%, transparent) transparent;
+    }
+  }
+  /* Danh sách cuộn dọc: luôn giữ chỗ cho thanh cuộn để thẻ không đổi bề ngang, và bớt lề phải cho cân với lề trái. */
+  .scroll-quiet-y {
+    scrollbar-gutter: stable;
+    padding-right: 2px;
+  }
+}
+
 /* Bản in: chỉ hiện chứng từ, luôn là mực đen trên giấy trắng. */
 .print-root {
   display: none;

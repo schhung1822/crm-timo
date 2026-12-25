@@ -556,9 +556,15 @@ export function LeadList({ owner, onGoTo }: { owner: boolean; onGoTo?: (tab: str
     setSharing(true);
     try {
       const res = await call("/api/leads/assign", { method: "POST" });
-      const body = (await res.json()) as { assigned: number; staff: number };
-      if (body.staff) toast(`Đã chia ${body.assigned} lead cho ${body.staff} nhân viên Bán hàng.`);
-      else toast("Chưa có tài khoản Bán hàng nào đang hoạt động để chia lead.", "error");
+      const body = (await res.json()) as {
+        assigned: number;
+        staff: number;
+        zaloError?: string | null;
+      };
+      if (!body.staff) toast("Chưa có tài khoản Bán hàng nào đang hoạt động để chia lead.", "error");
+      else if (body.zaloError)
+        toast(`Đã chia ${body.assigned} lead cho ${body.staff} nhân viên Bán hàng. ${body.zaloError}`, "error");
+      else toast(`Đã chia ${body.assigned} lead cho ${body.staff} nhân viên Bán hàng.`);
     } catch (e) {
       toast(messageOf(e), "error");
     } finally {

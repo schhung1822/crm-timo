@@ -26,12 +26,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { showNotices, startNotices, useNotices } from "@/lib/notify";
 import { firstAllowedHref, sectionInfo, sectionOfPath, type Permissions } from "@/lib/permissions";
 import { reloadData, useMaybeData, useSessionUser, useStoreStatus } from "@/lib/store";
 import logo from "@/public/img/logo/timo-logo-white.png";
 import { NoAccess, ReadOnlyBanner, ReadOnlyContext } from "./access";
 import { AccountButton, AccountDialog } from "./account";
 import { HeaderSlotContext } from "./header-slot";
+import { BellButton, BellRow, NoticeDialog } from "./notifications";
 import { Toaster } from "./toaster";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
@@ -134,6 +136,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const user = useSessionUser();
   const [more, setMore] = useState(false);
   const [account, setAccount] = useState(false);
+  const [notices, setNotices] = useState(false);
+  const { unread } = useNotices();
   const router = useRouter();
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const perms = user?.permissions;
@@ -148,6 +152,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (pathname === "/" && level === "none" && home && home !== "/") router.replace(home);
   }, [pathname, level, home, router]);
+  // Biết ai đang đăng nhập rồi thì cài phần nhận thông báo đẩy và nối lại thiết bị này nếu họ đã bật.
+  const userId = user?.id ?? null;
+  useEffect(() => {
+    if (userId === null) return;
+    return startNotices(userId, (path) => router.push(path));
+  }, [userId, router]);
+  const openNotices = () => {
+    setNotices(true);
+    void showNotices();
+  };
   const readOnly = !!section && level === "view" && sectionInfo(section).editable;
   const page =
     section && level === "none" ? (
@@ -185,22 +199,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
         <div className="flex flex-col gap-1 border-t border-white/20 pt-3">
+          {user && <BellRow unread={unread} onClick={openNotices} />}
           {user && <AccountButton user={user} onClick={() => setAccount(true)} onIndigo />}
         </div>
       </aside>
 
       <div className="min-w-0">
         <header className="sticky top-0 z-30 bg-primary pt-[env(safe-area-inset-top)] text-white md:hidden">
-          <div className="flex h-14 items-center gap-2 px-4">
-            <Image src={logo} alt="" width={28} height={28} className="size-7 shrink-0 rounded-md max-[22rem]:hidden" />
+          <div className="group/bar flex h-14 items-center gap-2 px-4 max-[24rem]:gap-1.5 max-[24rem]:px-3">
+            {/* Trang có nút riêng trên thanh đầu thì màn hình hẹp nhường chỗ của logo cho tên trang. */}
+            <Image
+              src={logo}
+              alt=""
+              width={28}
+              height={28}
+              className="size-7 shrink-0 rounded-md max-[22rem]:hidden max-[26rem]:group-has-[[data-header-slot]>*]/bar:hidden"
+            />
             {/* Tiêu đề thật (h1) do từng trang đặt, ở đây chỉ để nhìn. */}
             <p aria-hidden className="min-w-0 flex-1 truncate text-lg font-semibold max-[22rem]:text-base">
               {pageName(pathname)}
             </p>
             <div
               ref={setHeaderSlot}
-              className="flex shrink-0 items-center gap-2 [&_:focus-visible]:ring-white/70"
+              data-header-slot
+              className="flex shrink-0 items-center gap-2 max-[24rem]:gap-1.5 [&_:focus-visible]:ring-white/70"
             />
+            {user && <BellButton unread={unread} onClick={openNotices} />}
           </div>
         </header>
 
@@ -274,6 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </DialogContent>
       </Dialog>
       <AccountDialog user={user} open={account} onOpenChange={setAccount} />
+      <NoticeDialog open={notices} onOpenChange={setNotices} />
       <Toaster />
     </div>
   );

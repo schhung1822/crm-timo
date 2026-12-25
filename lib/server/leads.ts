@@ -67,6 +67,9 @@ function toSettings(r: Row): LeadSettings {
     assignTo: ((r.assign_to as unknown[]) ?? []).map(Number),
     model: String(r.model),
     criteria: String(r.criteria ?? "").trim() || DEFAULT_CRITERIA,
+    // Hai cột này có từ migration 0012; cơ sở dữ liệu chưa cập nhật thì coi như chưa bật.
+    zaloNotify: r.zalo_notify === true,
+    zaloChatId: String(r.zalo_chat_id ?? ""),
   };
 }
 
@@ -85,6 +88,10 @@ export async function saveLeadSettings(input: unknown): Promise<LeadSettings> {
   if (!Array.isArray(x.assignTo) || x.assignTo.length > 200) throw bad();
   const assignTo = [...new Set(x.assignTo.map(Number))];
   if (assignTo.some((n) => !Number.isSafeInteger(n) || n <= 0)) throw bad();
+  // Trang mở từ trước bản có thông báo Zalo không gửi hai mục này: giữ nguyên giá trị đang lưu.
+  const zalo =
+    x.zaloNotify === undefined && x.zaloChatId === undefined ? await loadLeadSettings() : null;
+  if (!zalo && (typeof x.zaloNotify !== "boolean" || typeof x.zaloChatId !== "string")) throw bad();
   const s: LeadSettings = {
     enabled: x.enabled as boolean,
     startHour: x.startHour as number,
@@ -95,18 +102,22 @@ export async function saveLeadSettings(input: unknown): Promise<LeadSettings> {
     assignTo,
     model: x.model.trim(),
     criteria: x.criteria.trim(),
+    zaloNotify: zalo ? zalo.zaloNotify : (x.zaloNotify as boolean),
+    zaloChatId: zalo ? zalo.zaloChatId : (x.zaloChatId as string).trim(),
   };
   const problem = settingsProblem(s);
   if (problem) throw new HttpError(422, problem);
   await pool().query(
     `INSERT INTO lead_settings (id, enabled, start_hour, end_hour, interval_minutes, posts_per_group,
-                                auto_assign, assign_to, model, criteria, updated_at)
-     VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+                                auto_assign, assign_to, model, criteria, zalo_notify, zalo_chat_id,
+                                updated_at)
+     VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
      ON CONFLICT (id) DO UPDATE SET
        enabled = EXCLUDED.enabled, start_hour = EXCLUDED.start_hour, end_hour = EXCLUDED.end_hour,
        interval_minutes = EXCLUDED.interval_minutes, posts_per_group = EXCLUDED.posts_per_group,
        auto_assign = EXCLUDED.auto_assign, assign_to = EXCLUDED.assign_to, model = EXCLUDED.model,
-       criteria = EXCLUDED.criteria, updated_at = now()`,
+       criteria = EXCLUDED.criteria, zalo_notify = EXCLUDED.zalo_notify,
+       zalo_chat_id = EXCLUDED.zalo_chat_id, updated_at = now()`,
     [
       s.enabled,
       s.startHour,
@@ -117,6 +128,8 @@ export async function saveLeadSettings(input: unknown): Promise<LeadSettings> {
       s.assignTo,
       s.model,
       s.criteria,
+      s.zaloNotify,
+      s.zaloChatId,
     ],
   );
   return loadLeadSettings();
@@ -126,6 +139,7 @@ export async function saveLeadSettings(input: unknown): Promise<LeadSettings> {
 export const leadKeys = () => ({
   apify: !!process.env.APIFY_TOKEN?.trim(),
   kie: !!process.env.KIE_API_KEY?.trim(),
+  zalo: !!process.env.ZALO_BOT_TOKEN?.trim(),
 });
 
 // ---------------------------------------------------------------------------
@@ -380,8 +394,13 @@ export async function listLeads(user: SessionUser, f: LeadFilter): Promise<LeadP
  * Sửa trạng thái, ghi chú hoặc người phụ trách của một lead.
  * Nhân viên Bán hàng: chỉ sửa lead của mình; đụng vào lead chưa giao là nhận lead đó về mình;
  * không giao được cho người khác, nhưng trả lại lead của mình được (staffId: null).
+ * `handedTo` là tài khoản vừa được người khác giao lead này (để báo cho họ); null nếu không đổi hoặc tự nhận.
  */
-export async function updateLead(user: SessionUser, id: number, input: unknown): Promise<Lead> {
+export async function updateLead(
+  user: SessionUser,
+  id: number,
+  input: unknown,
+): Promise<{ lead: Lead; handedTo: number | null }> {
   const { level, scope } = leadAccess(user);
   if (level !== "edit")
     throw new HttpError(403, "Bạn chỉ có quyền xem mục Lead.", { code: "forbidden" });
@@ -427,7 +446,8 @@ export async function updateLead(user: SessionUser, id: number, input: unknown):
         WHERE id = $1 RETURNING *`,
       [id, status, note, staffId],
     );
-    return toLead(rows[0]);
+    const handedTo = staffId !== null && staffId !== holder && staffId !== user.id ? staffId : null;
+    return { lead: toLead(rows[0]), handedTo };
   });
 }
 
@@ -444,10 +464,11 @@ export async function deleteLead(id: number) {
 /**
  * Chia các lead (theo mã, cũ trước) cho nhân viên Bán hàng đang hoạt động: mỗi lead vào tay người
  * đang có ít lead nhận trong hôm nay nhất; bằng nhau thì tới người lâu chưa nhận nhất.
- * Trả về số lead đã chia và số người được chia.
+ * Trả về số lead đã chia, số người được chia và mã các lead đã chia.
  */
 export async function distribute(db: Db, leadIds: number[], settings: LeadSettings) {
-  if (!leadIds.length) return { assigned: 0, staff: 0 };
+  const none = { assigned: 0, staff: 0, ids: [] as number[] };
+  if (!leadIds.length) return none;
   const { rows } = await db.query(
     `SELECT u.id,
             (SELECT count(*) FROM leads l WHERE l.staff_id = u.id AND l.assigned_at >= $1) AS today,
@@ -461,7 +482,7 @@ export async function distribute(db: Db, leadIds: number[], settings: LeadSettin
     today: Number(r.today),
     last: r.last ? new Date(r.last as string).getTime() : 0,
   }));
-  if (!staff.length) return { assigned: 0, staff: 0 };
+  if (!staff.length) return none;
   let tick = Date.now();
   for (const id of leadIds) {
     staff.sort((a, b) => a.today - b.today || a.last - b.last || a.id - b.id);
@@ -473,7 +494,7 @@ export async function distribute(db: Db, leadIds: number[], settings: LeadSettin
     pick.today += 1;
     pick.last = tick++;
   }
-  return { assigned: leadIds.length, staff: staff.length };
+  return { assigned: leadIds.length, staff: staff.length, ids: leadIds };
 }
 
 /** Chia đều ngay các lead mới chưa giao cho ai. */

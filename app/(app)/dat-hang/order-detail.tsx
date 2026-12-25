@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { cn } from "cn";
 import {
   ArrowRightIcon,
@@ -11,12 +11,14 @@ import {
   PencilIcon,
   TruckIcon,
 } from "lucide-react";
-import { Confirm, Field, goldButton, TextInput } from "@/components/app/bits";
+import { Confirm, Field, goldButton } from "@/components/app/bits";
+import { MentionInput, MentionText } from "@/components/app/mention-input";
 import { StagePicker } from "@/components/app/stage";
 import { DocumentDialog } from "@/components/app/documents";
 import { useCanEdit, useHasEdit } from "@/components/app/access";
 import { PhotoGallery } from "@/components/app/photo-gallery";
-import { useOrderStaff } from "@/lib/staff";
+import { mentionable, mentionedIds } from "@/lib/mentions";
+import { staffName, useOrderStaff, useStaff } from "@/lib/staff";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle, usePhone } from "@/components/ui/dialog";
@@ -46,7 +48,7 @@ import {
 } from "@/lib/orders";
 import { deletePhotos } from "@/lib/photos";
 import { lineCostVnd, orderEconomics } from "@/lib/profit";
-import { attempt, useData } from "@/lib/store";
+import { attempt, useData, useSessionUser } from "@/lib/store";
 import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
 import type { Order, Stage } from "@/lib/types";
@@ -88,6 +90,13 @@ export function OrderDetail({
   const edit = can("orders");
   const [slipId, setSlipId] = useState<number | null>(null);
   const [text, setText] = useState("");
+  // Nhắc tên trong nhật ký: những người mở được đơn này, trừ chính người đang ghi.
+  const me = useSessionUser();
+  const staff = useStaff();
+  const taggable = useMemo(
+    () => mentionable(staff ?? [], o.staffId, me?.id ?? null),
+    [staff, o.staffId, me?.id],
+  );
   // Điện thoại: phiếu thu gọn thành khung 16:9 ở đầu, bấm vào mới mở phiếu đầy đủ.
   const phone = usePhone();
   const [slipOpen, setSlipOpen] = useState(false);
@@ -461,18 +470,28 @@ export function OrderDetail({
                 className="mb-3 flex gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const mentions = mentionedIds(text, taggable);
                   const ok = attempt((d) => {
-                    commentOrder(d, o.id, text);
+                    commentOrder(d, o.id, text, { authorId: me?.id, mentions });
                     return true;
                   });
-                  if (ok) setText("");
+                  if (!ok) return;
+                  setText("");
+                  if (mentions.length)
+                    toast(
+                      `Đã ghi chú. ${taggable
+                        .filter((p) => mentions.includes(p.id))
+                        .map((p) => p.name)
+                        .join(", ")} sẽ nhận thông báo.`,
+                    );
                 }}
               >
-                <TextInput
+                <MentionInput
                   aria-label="Thêm ghi chú"
-                  placeholder="Thêm ghi chú"
+                  placeholder={taggable.length ? "Thêm ghi chú, gõ @ để nhắc tên" : "Thêm ghi chú"}
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={setText}
+                  people={taggable}
                 />
                 <Button type="submit" variant="outline" className="h-10">
                   Ghi
@@ -504,7 +523,20 @@ export function OrderDetail({
                       : x.proof
                         ? `Ảnh xác minh “${stageLabel(x.proof)}”`
                       : !x.stage
-                        ? x.text
+                        ? (
+                            <>
+                              {x.authorId !== undefined && staffName(staff, x.authorId) && (
+                                <span className="font-medium">{staffName(staff, x.authorId)}: </span>
+                              )}
+                              <MentionText
+                                text={x.text ?? ""}
+                                people={(staff ?? [])
+                                  .filter((s) => x.mentions?.includes(s.id))
+                                  .map((s) => ({ id: s.id, name: s.displayName }))}
+                                me={me?.id}
+                              />
+                            </>
+                          )
                         : i === o.log.length - 1
                           ? `Tạo đơn ở cột ${stageLabel(x.stage)}`
                           : `Chuyển sang ${stageLabel(x.stage)}`}

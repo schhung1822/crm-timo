@@ -1,5 +1,6 @@
 import type { AccessRules, StaffMember } from "../account";
 import { HttpError, pool } from "./db";
+import { loadMatrix } from "./permissions";
 
 /** Quy tắc xem dữ liệu chủ xưởng đã bật ở Cài đặt. */
 export async function loadRules(): Promise<AccessRules> {
@@ -19,17 +20,27 @@ export async function saveRules(input: unknown): Promise<AccessRules> {
   return loadRules();
 }
 
-/** Tên mọi tài khoản, để hiện người phụ trách đơn và chọn người giao đơn. */
+/**
+ * Tên mọi tài khoản, để hiện người phụ trách đơn, chọn người giao đơn và chọn người nhắc tới trong nhật ký đơn.
+ * Kèm việc từng người có xem được đơn đặt hàng không, để không nhắc người không mở được đơn.
+ */
 export async function listStaff(): Promise<StaffMember[]> {
-  const { rows } = await pool().query(
-    "SELECT id, display_name, role, active FROM users ORDER BY active DESC, display_name, id",
-  );
-  return rows.map((r) => ({
-    id: Number(r.id),
-    displayName: r.display_name,
-    role: r.role,
-    active: r.active,
-  }));
+  const [{ rows }, matrix, rules] = await Promise.all([
+    pool().query("SELECT id, display_name, role, active FROM users ORDER BY active DESC, display_name, id"),
+    loadMatrix(),
+    loadRules(),
+  ]);
+  return rows.map((r) => {
+    const role = r.role as StaffMember["role"];
+    return {
+      id: Number(r.id),
+      displayName: r.display_name,
+      role,
+      active: r.active,
+      seesOrders: role === "owner" || matrix[role].orders !== "none",
+      ownOrdersOnly: role === "sales" && rules.salesOwnOrders,
+    };
+  });
 }
 
 /** Người phụ trách hiện có của các đơn (theo mã); đơn chưa có trong sổ thì không có trong kết quả. */

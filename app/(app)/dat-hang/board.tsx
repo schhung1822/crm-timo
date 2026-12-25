@@ -62,88 +62,90 @@ export function Board({
 
   return (
     <>
-      <div
-        ref={board}
-        className={cn(
-          "-mx-4 flex h-[calc(100dvh-11.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
-          !drag && "max-md:snap-x max-md:snap-mandatory",
-        )}
-      >
-        {STAGES.map((stage) => {
-          const cards = orders
-            .filter((o) => o.stage === stage.id)
-            .sort((a, b) => movedAt(b).localeCompare(movedAt(a)) || b.id - a.id);
-          const limit = limits[stage.id] ?? STEP;
-          return (
-            <section
-              key={stage.id}
-              data-stage={stage.id}
-              aria-label={stage.label}
-              className={cn(
-                "flex w-[82vw] max-w-80 shrink-0 snap-center flex-col rounded-xl border-t-4 bg-secondary/70 md:w-auto md:max-w-none md:min-w-68 md:flex-1 md:basis-0",
-                STAGE_TONE[stage.id].bar,
-                drag && over === stage.id && "bg-secondary ring-2 ring-primary ring-inset",
-              )}
-            >
-              <header className="flex items-center gap-2 py-1.5 pr-2 pl-3.5">
-                <StageDot stage={stage.id} />
-                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{stage.label}</h2>
-                <span
-                  className={cn(
-                    "rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
-                    STAGE_TONE[stage.id].badge,
-                  )}
-                >
-                  {cards.length}
-                </span>
-                {/* Đơn mới chưa thể Hoàn thành nên cột này không có nút thêm. */}
-                {!readOnly && stage.id !== "done" && (
-                  <Button
-                    variant="ghost"
-                    size="icon-lg"
-                    aria-label={`Thêm đơn vào ${stage.label}`}
-                    onClick={() => onAdd(stage.id)}
+      {/* Khung bọc để thanh cuộn ngang của bảng chỉ hiện khi rê chuột vào bảng (xem `scroll-quiet` trong globals.css). */}
+      <div className="scroll-quiet-host">
+        <div
+          ref={board}
+          className={cn(
+            "scroll-quiet -mx-4 flex h-[calc(100dvh-11.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-96 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:-mx-8 md:h-[calc(100dvh-12.75rem)] md:px-8",
+            !drag && "max-md:snap-x max-md:snap-mandatory",
+          )}
+        >
+          {STAGES.map((stage) => {
+            const cards = orders
+              .filter((o) => o.stage === stage.id)
+              .sort((a, b) => movedAt(b).localeCompare(movedAt(a)) || b.id - a.id);
+            const limit = limits[stage.id] ?? STEP;
+            return (
+              <section
+                key={stage.id}
+                data-stage={stage.id}
+                aria-label={stage.label}
+                className={cn(
+                  "scroll-quiet-host flex w-[82vw] max-w-80 shrink-0 snap-center flex-col rounded-xl bg-secondary/70 md:w-auto md:max-w-none md:min-w-68 md:flex-1 md:basis-0",
+                  drag && over === stage.id && "bg-secondary ring-2 ring-primary ring-inset",
+                )}
+              >
+                <header className="flex min-h-12 items-center gap-2 py-1.5 pr-2 pl-3.5">
+                  <StageDot stage={stage.id} />
+                  <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{stage.label}</h2>
+                  <span
+                    className={cn(
+                      "rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
+                      STAGE_TONE[stage.id].badge,
+                    )}
                   >
-                    <PlusIcon />
-                  </Button>
-                )}
-              </header>
-              <ul className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-y-contain px-2 pb-2">
-                {cards.slice(0, limit).map((o) => (
-                  <li key={o.id}>
-                    <Card
-                      order={o}
-                      stock={stockNote(o)}
-                      cost={costNote(o)}
-                      staff={staffOf(o)}
-                      onOpen={() => onOpen(o.id)}
-                      onMove={readOnly ? undefined : (to) => onMove(o.id, to)}
-                      onPointerDown={readOnly ? undefined : (e) => start(e, o.id, o.stage)}
-                      className={cn(drag?.id === o.id && "opacity-35")}
-                    />
-                  </li>
-                ))}
-                {cards.length === 0 && (
-                  <li className="px-2 py-6 text-center text-sm text-muted-foreground">
-                    Chưa có đơn nào
-                  </li>
-                )}
-                {cards.length > limit && (
-                  <li>
+                    {cards.length}
+                  </span>
+                  {/* Đơn mới chưa thể Hoàn thành nên cột này không có nút thêm. */}
+                  {!readOnly && stage.id !== "done" && (
                     <Button
                       variant="ghost"
-                      size="lg"
-                      className="w-full"
-                      onClick={() => setLimits({ ...limits, [stage.id]: limit + STEP })}
+                      size="icon-lg"
+                      aria-label={`Thêm đơn vào ${stage.label}`}
+                      onClick={() => onAdd(stage.id)}
                     >
-                      Xem thêm {Math.min(STEP, cards.length - limit)} đơn
+                      <PlusIcon />
                     </Button>
-                  </li>
-                )}
-              </ul>
-            </section>
-          );
-        })}
+                  )}
+                </header>
+                <ul className="scroll-quiet scroll-quiet-y flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-y-contain px-2 pb-2">
+                  {cards.slice(0, limit).map((o) => (
+                    <li key={o.id}>
+                      <Card
+                        order={o}
+                        stock={stockNote(o)}
+                        cost={costNote(o)}
+                        staff={staffOf(o)}
+                        onOpen={() => onOpen(o.id)}
+                        onMove={readOnly ? undefined : (to) => onMove(o.id, to)}
+                        onPointerDown={readOnly ? undefined : (e) => start(e, o.id, o.stage)}
+                        className={cn(drag?.id === o.id && "opacity-35")}
+                      />
+                    </li>
+                  ))}
+                  {cards.length === 0 && (
+                    <li className="px-2 py-6 text-center text-sm text-muted-foreground">
+                      Chưa có đơn nào
+                    </li>
+                  )}
+                  {cards.length > limit && (
+                    <li>
+                      <Button
+                        variant="ghost"
+                        size="lg"
+                        className="w-full"
+                        onClick={() => setLimits({ ...limits, [stage.id]: limit + STEP })}
+                      >
+                        Xem thêm {Math.min(STEP, cards.length - limit)} đơn
+                      </Button>
+                    </li>
+                  )}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       </div>
       {drag &&
         dragged &&

@@ -6,6 +6,8 @@ import {
   LoaderCircleIcon,
   PlugZapIcon,
   RefreshCwIcon,
+  SearchIcon,
+  SendIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { Field, goldButton, Picker, TextInput } from "@/components/app/bits";
@@ -18,11 +20,13 @@ import { asJson, call } from "@/lib/api";
 import {
   APIFY_PRICE,
   KIE_USD_PER_CREDIT,
+  leadNotice,
   scanSlots,
   settingsProblem,
   type LeadConfig,
   type LeadQuota,
   type LeadSettings,
+  type ZaloChat,
 } from "@/lib/leads";
 import { messageOf } from "@/lib/session";
 import { useStaff } from "@/lib/staff";
@@ -232,6 +236,10 @@ export function ScanSettings({
   const [now] = useState(() => Date.now());
   const [checks, setChecks] = useState<{ apify: Check; ai: Check }>({ apify: null, ai: null });
   const set = (patch: Partial<LeadSettings>) => setForm((f) => ({ ...f, ...patch }));
+  // Thông báo Zalo: việc đang chạy và kết quả của lần bấm gần nhất.
+  const [zaloBusy, setZaloBusy] = useState<"test" | "find" | "send" | null>(null);
+  const [zaloCheck, setZaloCheck] = useState<Check>(null);
+  const [zaloNote, setZaloNote] = useState<(NonNullable<Check> & { warn?: boolean }) | null>(null);
 
   const sales = (staff ?? []).filter((s) => s.active && s.role === "sales");
   const problem = settingsProblem(form);
@@ -304,6 +312,50 @@ export function ScanSettings({
       setQuotaRound((n) => n + 1);
     }
   }
+
+  async function zalo(action: "test" | "find" | "send") {
+    setZaloBusy(action);
+    const show = action === "test" ? setZaloCheck : setZaloNote;
+    show(null);
+    try {
+      const res = await call("/api/leads/zalo", {
+        method: "POST",
+        ...asJson({ action, chatId: form.zaloChatId }),
+      });
+      if (action === "test") show((await res.json()) as { ok: boolean; detail: string });
+      else if (action === "send")
+        show({ ok: true, detail: "Đã gửi tin thử. Hãy mở Zalo xem tin đã tới đúng nhóm chưa." });
+      else {
+        const { chat } = (await res.json()) as { chat: ZaloChat | null };
+        if (!chat)
+          show({
+            ok: false,
+            detail:
+              "Chưa thấy tin nhắn nào gửi tới bot. Hãy nhắc tên bot (@tên bot) trong nhóm một câu bất kỳ rồi bấm Tìm nhóm lại.",
+          });
+        else {
+          set({ zaloChatId: chat.chatId });
+          setZaloNote({
+            ok: true,
+            warn: !chat.group,
+            detail: chat.group
+              ? `Đã tìm thấy nhóm${chat.from ? ` (tin của ${chat.from})` : ""}. Bấm Gửi thử để kiểm tra, rồi Lưu cài đặt.`
+              : `Chỉ thấy trò chuyện riêng${chat.from ? ` với ${chat.from}` : ""}, chưa thấy tin nào từ nhóm. Dùng mã này thì bot nhắn riêng cho người đó; muốn nhắn vào nhóm, hãy nhắc tên bot trong nhóm rồi tìm lại.`,
+          });
+        }
+      }
+    } catch (e) {
+      show({ ok: false, detail: messageOf(e) });
+    } finally {
+      setZaloBusy(null);
+    }
+  }
+  // Mẫu thông báo, lấy tên vài nhân viên Bán hàng thật cho dễ hình dung.
+  const sample = leadNotice(
+    (sales.length ? sales.slice(0, 3).map((s) => s.displayName) : ["Nguyễn Văn A", "Trần Thị B"]).map(
+      (name, i) => ({ name, count: (i % 2) + 1 }),
+    ),
+  );
 
   return (
     <div className="grid gap-4 xl:grid-cols-2">
@@ -551,6 +603,122 @@ export function ScanSettings({
               )}
             </fieldset>
           )}
+        </CardContent>
+      </Card>
+
+      <Card className="xl:col-span-2">
+        <CardHeader>
+          <CardTitle>Thông báo Zalo</CardTitle>
+          <CardDescription>
+            Khi lượt quét có lead mới, hoặc khi bạn bấm Chia đều, bot nhắn vào nhóm Zalo số lead của
+            từng người. Tin nhắn không kèm link bài viết hay số điện thoại.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-x-8 gap-y-4 text-sm lg:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-4">
+            <KeyRow
+              label="Zalo Bot"
+              env="ZALO_BOT_TOKEN"
+              present={config.keys.zalo}
+              what="Bot đứng tên gửi thông báo. Thử kết nối không tốn tin nhắn."
+              check={zaloCheck}
+              busy={zaloBusy === "test"}
+              onTest={() => void zalo("test")}
+            />
+            <label className="flex items-start gap-2.5 select-none">
+              <Checkbox
+                className="mt-0.5"
+                checked={form.zaloNotify}
+                onCheckedChange={(on) => set({ zaloNotify: on })}
+                disabled={busy}
+              />
+              <span>
+                <span className="block font-medium">Báo lead mới vào nhóm Zalo</span>
+                <span className="block text-muted-foreground">
+                  Mỗi lượt quét có lead mới gửi một tin. Lượt không có lead mới thì không gửi.
+                </span>
+              </span>
+            </label>
+            {form.zaloNotify && !config.keys.zalo && (
+              <Warning>Chưa có ZALO_BOT_TOKEN nên chưa gửi được thông báo.</Warning>
+            )}
+            <Field
+              label="Mã nhóm nhận thông báo"
+              hint="Zalo chỉ cho biết mã nhóm qua tin nhắn bot nhận được: nhắc tên bot (@tên bot) trong nhóm một câu bất kỳ rồi bấm Tìm nhóm."
+            >
+              {(id) => (
+                <div className="flex flex-wrap gap-2">
+                  <TextInput
+                    id={id}
+                    value={form.zaloChatId}
+                    onChange={(e) => set({ zaloChatId: e.target.value.trim() })}
+                    maxLength={64}
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    placeholder="Chưa chọn nhóm"
+                    disabled={busy}
+                    className="min-w-0 flex-1 basis-48"
+                  />
+                  <Button
+                    variant="outline"
+                    className="h-10 bg-card"
+                    disabled={!config.keys.zalo || zaloBusy !== null}
+                    onClick={() => void zalo("find")}
+                  >
+                    {zaloBusy === "find" ? <LoaderCircleIcon className="animate-spin" /> : <SearchIcon />}
+                    {zaloBusy === "find" ? "Đang chờ tin nhắn…" : "Tìm nhóm"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-10 bg-card"
+                    disabled={!config.keys.zalo || !form.zaloChatId || zaloBusy !== null}
+                    onClick={() => void zalo("send")}
+                  >
+                    {zaloBusy === "send" ? <LoaderCircleIcon className="animate-spin" /> : <SendIcon />}
+                    Gửi thử
+                  </Button>
+                </div>
+              )}
+            </Field>
+            {zaloNote && (
+              <p
+                role="status"
+                className={cn(
+                  "flex items-start gap-1.5",
+                  !zaloNote.ok ? "text-destructive" : zaloNote.warn && "text-warning",
+                )}
+              >
+                {zaloNote.ok && !zaloNote.warn ? (
+                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
+                ) : (
+                  <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+                )}
+                {zaloNote.detail}
+              </p>
+            )}
+          </div>
+          <div className="flex min-w-0 flex-col gap-4">
+            <div>
+              <p className="mb-1.5 font-medium">Mẫu thông báo</p>
+              <p className="rounded-lg bg-muted/60 px-3 py-2.5 whitespace-pre-line">{sample}</p>
+            </div>
+            <div>
+              <p className="mb-1.5 font-medium">Cách kết nối</p>
+              <ol className="flex list-decimal flex-col gap-1 pl-5 text-muted-foreground">
+                <li>
+                  Trên Zalo, mở tài khoản Zalo Bot Manager, chọn Tạo bot. Zalo gửi khoá của bot (Bot
+                  Token) qua tin nhắn.
+                </li>
+                <li>Điền khoá vào ZALO_BOT_TOKEN trong tệp .env rồi khởi động lại ứng dụng.</li>
+                <li>
+                  Trong Zalo Bot Creator, chọn bot, lấy link Mời Bot vào nhóm và gửi vào nhóm. Trưởng
+                  nhóm bấm link để thêm bot.
+                </li>
+                <li>Nhắc tên bot trong nhóm, bấm Tìm nhóm, Gửi thử, rồi bật thông báo và Lưu cài đặt.</li>
+              </ol>
+            </div>
+          </div>
         </CardContent>
       </Card>
 

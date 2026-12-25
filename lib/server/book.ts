@@ -21,6 +21,7 @@ const DATE = "date";
 const TS = "timestamptz";
 const BOOL = "boolean";
 const TXTS = "text[]";
+const INTS = "integer[]";
 
 const camel = (s: string) => s.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());
 const col = (c: string, t: string): Col => ({ c, t, k: camel(c) });
@@ -275,17 +276,21 @@ const TABLES: Table[] = [
           col("text", TXT),
           col("proof", TXT),
           col("photos", TXTS),
+          col("author_id", INT),
+          col("mentions", INTS),
         ],
         order: ["position"],
         rows: (e) => e.log.map((x: Row, position: number) => ({ ...x, position })),
         // Các trường không có thì bỏ hẳn, đúng như ứng dụng ghi.
         fill: (e, rows) => {
-          e.log = rows.map(({ at, stage, text, proof, photos }) => ({
+          e.log = rows.map(({ at, stage, text, proof, photos, authorId, mentions }) => ({
             at,
             ...(stage != null && { stage }),
             ...(text != null && { text }),
             ...(proof != null && { proof }),
             ...(photos != null && { photos }),
+            ...(authorId != null && { authorId }),
+            ...(mentions?.length && { mentions }),
           }));
         },
       },
@@ -359,6 +364,42 @@ const upsertSql = (table: string, cols: Col[]) =>
     .join(", ")}`;
 
 // ---------------------------------------------------------------------------
+// Cột có thể chưa có
+// ---------------------------------------------------------------------------
+
+/**
+ * Cột thêm ở migration về sau mà máy chủ bản mới vẫn phải chạy được khi cơ sở dữ liệu chưa kịp migrate:
+ * code lên máy chủ ngay khi đẩy, còn `npm run db:migrate` thì người quản trị tự chạy. Thiếu cột nào thì
+ * đọc và ghi bỏ qua cột đó, thay vì cả sổ không mở được.
+ */
+const OPTIONAL: Record<string, string[]> = { order_log: ["author_id", "mentions"] };
+const RECHECK_MS = 60_000;
+let missing: { at: number; cols: Set<string> } | null = null;
+
+/** Những cột trong `OPTIONAL` mà cơ sở dữ liệu chưa có, dạng "bảng.cột". */
+async function missingCols(db: PoolClient): Promise<Set<string>> {
+  // Đã đủ cột thì không hỏi lại. Còn thiếu thì mỗi phút hỏi lại một lần, để nhận ra lúc vừa migrate xong.
+  if (missing && (!missing.cols.size || Date.now() - missing.at < RECHECK_MS)) return missing.cols;
+  const { rows } = await db.query(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+    [Object.keys(OPTIONAL)],
+  );
+  const have = new Set(rows.map((r: Row) => `${r.table_name}.${r.column_name}`));
+  const cols = new Set(
+    Object.entries(OPTIONAL)
+      .flatMap(([table, list]) => list.map((c) => `${table}.${c}`))
+      .filter((key) => !have.has(key)),
+  );
+  missing = { at: Date.now(), cols };
+  return cols;
+}
+
+/** Các cột của `table` mà cơ sở dữ liệu đang có. */
+const live = (table: string, cols: Col[], gone: Set<string>) =>
+  gone.size ? cols.filter((c) => !gone.has(`${table}.${c.c}`)) : cols;
+
+// ---------------------------------------------------------------------------
 // Đọc
 // ---------------------------------------------------------------------------
 
@@ -366,9 +407,10 @@ async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
   const roots: Row[] = (
     await db.query(`SELECT ${t.cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
   ).rows;
+  const gone = await missingCols(db);
   for (const ch of t.children) {
     const { rows } = await db.query(
-      `SELECT ${q(ch.fk)} AS "__parent", ${ch.cols.map(pick).join(", ")} FROM ${q(ch.table)} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
+      `SELECT ${q(ch.fk)} AS "__parent", ${live(ch.table, ch.cols, gone).map(pick).join(", ")} FROM ${q(ch.table)} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
     );
     const groups = new Map<number, Row[]>();
     for (const { __parent, ...rest } of rows) {
@@ -588,6 +630,7 @@ export async function commitBook(
     const s = meta.settings;
     await db.query(SETTINGS_UPSERT, SETTING_COLS.map(([, k]) => s[k]));
 
+    const gone = await missingCols(db);
     for (const t of TABLES) {
       const change = (tables as Record<string, Change | undefined>)[t.key];
       if (!change) continue;
@@ -603,11 +646,10 @@ export async function commitBook(
       for (const ch of [...t.children].reverse())
         await db.query(`DELETE FROM ${q(ch.table)} WHERE ${q(ch.fk)} = ANY($1::int[])`, [ids]);
       for (const ch of t.children) {
-        const rows = upsert.flatMap((e) =>
-          ch.rows(e).map((r) => ({ ...toRow(ch.cols, r), [ch.fk]: e.id })),
-        );
+        const cols = live(ch.table, ch.cols, gone);
+        const rows = upsert.flatMap((e) => ch.rows(e).map((r) => ({ ...toRow(cols, r), [ch.fk]: e.id })));
         if (rows.length)
-          await db.query(insertSql(ch.table, [col(ch.fk, INT), ...ch.cols]), [JSON.stringify(rows)]);
+          await db.query(insertSql(ch.table, [col(ch.fk, INT), ...cols]), [JSON.stringify(rows)]);
       }
     }
     // Đổi tên khách thì tên trên mọi đơn của khách đổi theo, kể cả đơn người sửa không được xem.

@@ -257,7 +257,8 @@ export function OrdersView() {
           {!readOnly && (
             <Button className={cn("h-10", goldButton)} onClick={() => setTarget({ stage: "new" })}>
               <PlusIcon />
-              Thêm đơn
+              {/* Điện thoại rất hẹp: chỉ còn dấu cộng, để tên trang và cái chuông còn chỗ. */}
+              <span className="max-[22rem]:sr-only">Thêm đơn</span>
             </Button>
           )}
         </div>

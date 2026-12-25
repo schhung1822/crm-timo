@@ -57,6 +57,10 @@ export type LeadSettings = {
   model: string;
   /** Mô tả cơ sở bán gì, để AI biết bài nào đúng là khách cần mua */
   criteria: string;
+  /** Có báo lead mới vào nhóm Zalo không (qua Zalo Bot) */
+  zaloNotify: boolean;
+  /** Mã cuộc trò chuyện (chat_id) của nhóm Zalo nhận thông báo; rỗng = chưa chọn */
+  zaloChatId: string;
 };
 
 export type LeadRun = {
@@ -113,7 +117,7 @@ export type LeadConfig = {
   sources: LeadSource[];
   runs: LeadRun[];
   /** Đã có khoá API trong .env chưa (không bao giờ gửi chính khoá ra trình duyệt) */
-  keys: { apify: boolean; kie: boolean };
+  keys: { apify: boolean; kie: boolean; zalo: boolean };
   scan: ScanState;
 };
 
@@ -130,6 +134,8 @@ export const DEFAULT_SETTINGS: LeadSettings = {
   assignTo: [],
   model: "gpt-5-2",
   criteria: DEFAULT_CRITERIA,
+  zaloNotify: false,
+  zaloChatId: "",
 };
 
 export const LEADS_PER_PAGE = 30;
@@ -270,5 +276,49 @@ export function settingsProblem(s: LeadSettings): string | null {
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(s.model))
     return "Tên model chỉ gồm chữ, số, dấu chấm và gạch nối, ví dụ gpt-5-2.";
   if (s.criteria.length > 1000) return "Phần mô tả mặt hàng dài quá 1.000 ký tự.";
+  if (s.zaloChatId && !ZALO_CHAT_ID.test(s.zaloChatId))
+    return "Mã nhóm Zalo chỉ gồm chữ và số, không có khoảng trắng.";
+  if (s.zaloNotify && !s.zaloChatId)
+    return "Chưa có mã nhóm Zalo nhận thông báo. Bấm Tìm nhóm, hoặc tắt thông báo Zalo.";
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Thông báo lead mới vào nhóm Zalo
+// ---------------------------------------------------------------------------
+
+/** Mã cuộc trò chuyện Zalo trả về là một chuỗi chữ và số, ví dụ "6ede9afa66b88fe6d6a9". */
+export const ZALO_CHAT_ID = /^[A-Za-z0-9._:-]{1,64}$/;
+
+/** Cuộc trò chuyện vừa nhắn tới bot, tìm được khi bấm "Tìm nhóm". */
+export type ZaloChat = {
+  chatId: string;
+  /** false = trò chuyện riêng giữa một người với bot */
+  group: boolean;
+  /** Tên người gửi tin nhắn mà bot nhận được */
+  from: string;
+};
+
+/** Zalo nhận mỗi tin tối đa 2.000 ký tự. */
+const ZALO_TEXT_MAX = 2000;
+const NOTICE_HEAD = "Thông báo Lead mới";
+const NOTICE_FOOT = "Vui lòng mở CRM để xem chi tiết";
+
+/**
+ * Nội dung thông báo lead mới gửi vào nhóm Zalo: mỗi người phụ trách một dòng kèm số lead, không có link
+ * bài viết hay số điện thoại. `unassigned`: số lead chưa giao cho ai.
+ */
+export function leadNotice(shares: { name: string; count: number }[], unassigned = 0): string {
+  const lines = [...shares]
+    .filter((s) => s.count > 0)
+    .sort((a, b) => a.name.localeCompare(b.name, "vi"))
+    .map((s) => `- ${s.name.replace(/\s+/g, " ").trim()}: ${s.count} lead mới`);
+  if (unassigned > 0) lines.push(`- Chưa giao: ${unassigned} lead mới`);
+  // Quá nhiều người thì cắt bớt cho vừa một tin, để Zalo không từ chối cả thông báo.
+  const wrap = (body: string[]) => `${NOTICE_HEAD}\n${body.join("\n")}\n\n${NOTICE_FOOT}`;
+  let kept = lines;
+  const body = () =>
+    kept.length < lines.length ? [...kept, `- … và ${lines.length - kept.length} dòng nữa`] : kept;
+  while (kept.length > 1 && wrap(body()).length > ZALO_TEXT_MAX) kept = kept.slice(0, -1);
+  return wrap(body());
 }
