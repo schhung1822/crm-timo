@@ -1,6 +1,6 @@
 "use client";
 
-import { asJson, batches, call, failure } from "./api";
+import { asDataUrl, asJson, batches, blobOrNull, call, failure, pooled } from "./api";
 
 export { MAX_FILE } from "./api";
 
@@ -40,8 +40,20 @@ export async function keepOnlyFiles(ids: string[]) {
   await call("/api/files", { method: "DELETE", ...asJson({ keep: stored(ids) }) });
 }
 
-export async function exportFiles(): Promise<FileBackup[]> {
-  return (await call("/api/files")).json();
+/** Đọc từng tệp theo mã để đưa vào bản sao lưu; tệp không còn trên máy chủ thì bỏ qua. */
+export async function exportFiles(
+  ids: string[],
+  onEach?: (done: number, total: number) => void,
+): Promise<FileBackup[]> {
+  const list = stored(ids);
+  const out: FileBackup[] = [];
+  let done = 0;
+  await pooled(list, async (id) => {
+    const blob = await blobOrNull(`/api/files/${encodeURIComponent(id)}`);
+    if (blob) out.push({ id, data: await asDataUrl(blob) });
+    onEach?.(++done, list.length);
+  });
+  return out;
 }
 
 export async function importFiles(list: unknown) {

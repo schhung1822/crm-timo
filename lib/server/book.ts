@@ -456,17 +456,37 @@ const SETTINGS_UPSERT = `INSERT INTO settings (${SETTING_COLS.map(([c]) => c).jo
 /** Các trường chữ của thông tin cơ sở; còn lại là số. */
 const SETTING_TEXT = SETTING_COLS.map(([, k]) => k).filter((k) => k !== "lowRolls" && k !== "core" && k !== "fxRate");
 
-/** Cờ dữ liệu mẫu và thông tin cơ sở đang lưu, để biết một lần lưu có đổi chúng không. */
-export async function currentMeta(): Promise<{ sample: boolean; settings: Record<string, unknown> } | null> {
-  const state = (await pool().query("SELECT sample FROM app_state")).rows[0];
+type CurrentMeta = {
+  rev: number;
+  sample: boolean;
+  seq: Record<(typeof SEQ)[number], number>;
+  settings: Record<string, unknown>;
+};
+
+/** Cờ dữ liệu mẫu, các bộ đếm và thông tin cơ sở đang lưu, để biết một lần lưu có đổi chúng không. */
+export async function currentMeta(): Promise<CurrentMeta | null> {
+  const state = (await pool().query("SELECT * FROM app_state")).rows[0];
   if (!state) return null;
   const settings = (
     await pool().query(
       SETTINGS_SELECT,
     )
   ).rows[0];
-  return { sample: state.sample, settings: settings ?? {} };
+  return {
+    rev: state.rev,
+    sample: state.sample,
+    seq: Object.fromEntries(SEQ.map((k) => [k, state[`seq_${k}`]])) as CurrentMeta["seq"],
+    settings: settings ?? {},
+  };
 }
+
+/**
+ * Một lần lưu là thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục bản cũ) khi nó đổi cờ dữ liệu mẫu hoặc làm
+ * một bộ đếm (mã dòng, số phiếu, số đơn…) lùi lại. Nghiệp vụ thường ngày chỉ làm các bộ đếm tăng lên, nên
+ * không bao giờ rơi vào đây. Lần lưu như vậy phải qua bước nhập mật khẩu và chụp sổ (lib/server/backups.ts).
+ */
+export const replacesBook = (meta: Commit["meta"], now: Pick<CurrentMeta, "sample" | "seq">) =>
+  meta.sample !== now.sample || SEQ.some((k) => meta.seq[k] < now.seq[k]);
 
 /** Các cây đang lưu theo mã, để biết một lần lưu đổi gì trên từng cây (xem `rollChanges`). */
 export async function currentRolls(ids: number[]): Promise<Map<number, Row>> {

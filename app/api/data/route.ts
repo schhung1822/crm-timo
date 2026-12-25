@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { requireUser } from "@/lib/server/auth";
+import { hasGrant } from "@/lib/server/backups";
 import {
   commitBook,
   currentMeta,
@@ -7,6 +8,7 @@ import {
   currentRolls,
   loadBook,
   parseCommit,
+  replacesBook,
 } from "@/lib/server/book";
 import { HttpError } from "@/lib/server/db";
 import { fail, json, readJson } from "@/lib/server/http";
@@ -93,17 +95,31 @@ const SETTING_KEYS = [
 /**
  * POST /api/data  { base, meta, tables } → { rev }; 409 nếu `base` không còn là phiên bản hiện tại.
  * Ngoài chủ xưởng, phần sổ bị đổi phải nằm trong quyền "Sửa" của vai trò (lib/permissions.ts).
+ * Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục bản cũ) chỉ chủ xưởng làm được, và chỉ ngay sau khi nhập lại
+ * mật khẩu để máy chủ chụp lại sổ sắp bị thay (POST /api/backups).
  * Ghi xong thì báo cho người liên quan nếu có đơn mới, đơn sang bước khác hay đổi người phụ trách.
  */
 export async function POST(req: Request) {
   try {
-    const { user } = await requireUser(req);
+    const { user, sessionId } = await requireUser(req);
     const commit = parseCommit(await readJson(req));
+    // Tạo sổ lần đầu (base = 0) chưa có gì để mất nên không qua cổng này. Lần lưu dựa trên phiên bản đã cũ
+    // cũng không xét ở đây: bộ đếm của nó thấp hơn chỉ vì máy đó chưa thấy thay đổi mới, và `commitBook` sẽ
+    // từ chối nó bằng 409 như mọi lần lưu trùng nhau.
+    const now = commit.base > 0 ? await currentMeta() : null;
+    const replacing = !!now && now.rev === commit.base && replacesBook(commit.meta, now);
+    if (replacing && user.role !== "owner")
+      throw new HttpError(403, "Chỉ chủ xưởng được nạp, khôi phục hoặc xoá sổ.", { code: "forbidden" });
+    if (replacing && !(await hasGrant(sessionId, commit.base)))
+      throw new HttpError(
+        403,
+        "Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục) cần chủ xưởng nhập lại mật khẩu ở Cài đặt → Dữ liệu, để máy chủ giữ lại một bản sao của sổ đang có. Nếu sổ vừa được sửa từ nơi khác thì hãy làm lại từ đầu.",
+        { code: "confirm" },
+      );
     if (user.role !== "owner") {
       // Tạo sổ lần đầu (đưa dữ liệu mẫu hoặc sổ cũ trong trình duyệt lên) là việc của chủ xưởng.
       if (commit.base === 0)
         throw new HttpError(403, "Chỉ chủ xưởng được khởi tạo sổ.", { code: "forbidden" });
-      const now = await currentMeta();
       const s = commit.meta.settings as unknown as Record<string, unknown>;
       const tables = (
         Object.entries(commit.tables) as [Collection, { upsert: unknown[]; remove: unknown[] }][]

@@ -1,41 +1,18 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { DownloadIcon, ImageUpIcon, UploadIcon } from "lucide-react";
-import { Confirm, Field, MoneyInput, PageTitle, Picker, TextInput } from "@/components/app/bits";
+import { ImageUpIcon } from "lucide-react";
+import { Field, MoneyInput, PageTitle, Picker, TextInput } from "@/components/app/bits";
 import { useReadOnly } from "@/components/app/access";
 import { DocLogo } from "@/components/app/doc-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { today } from "@/lib/format";
-import { exportFiles, importFiles, keepOnlyFiles } from "@/lib/files";
-import { orderPhotoIds } from "@/lib/orders";
-import {
-  deletePhotos,
-  exportPhotos,
-  importPhotos,
-  keepOnlyPhotos,
-  preparePhoto,
-  savePhotos,
-} from "@/lib/photos";
-import { emptyData, sampleData } from "@/lib/sample";
-import { useStaff } from "@/lib/staff";
-import { attempt, isData, replaceData, upgrade, useData } from "@/lib/store";
+import { deletePhotos, preparePhoto, savePhotos } from "@/lib/photos";
+import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { Data } from "@/lib/types";
 import { BANKS, bankOf } from "@/lib/vietqr";
+import { DataCard } from "./data-card";
 import { OrderRulesCard } from "./order-rules";
-
-type Pending = {
-  title: string;
-  body: string;
-  action: string;
-  done: string;
-  next: () => Data;
-  /** Ảnh phiếu, ảnh mã hàng và tệp tài liệu đi kèm bản sao lưu */
-  photos?: unknown;
-  files?: unknown;
-};
 
 const textarea =
   "w-full rounded-lg border border-input bg-card px-2.5 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
@@ -49,8 +26,6 @@ const BANK_OPTIONS = [
 export function SettingsView() {
   const data = useData();
   const readOnly = useReadOnly();
-  // Đơn mẫu được chia cho các tài khoản Bán hàng đang có, để bảng xếp hạng bán hàng có số liệu.
-  const sellers = (useStaff() ?? []).filter((s) => s.active && s.role === "sales").map((s) => s.id);
   const [form, setForm] = useState(data.settings);
   const [bank, setBank] = useState({
     bin: data.settings.bankBin,
@@ -59,16 +34,8 @@ export function SettingsView() {
   });
   // Ngân hàng không có trong danh sách: gõ mã BIN bằng tay.
   const [other, setOther] = useState(!!data.settings.bankBin && !bankOf(data.settings.bankBin));
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [asking, setAsking] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
-  const file = useRef<HTMLInputElement>(null);
   const logoFile = useRef<HTMLInputElement>(null);
-
-  const ask = (p: Pending) => {
-    setPending(p);
-    setAsking(true);
-  };
 
   /** Đổi logo trên phiếu ngay, không chờ bấm lưu; `id` rỗng là dùng lại logo TIMO. */
   const setLogo = (id: string) => {
@@ -91,73 +58,6 @@ export function SettingsView() {
     } finally {
       setLogoBusy(false);
     }
-  };
-
-  const download = async () => {
-    let photos, files;
-    try {
-      photos = await exportPhotos();
-      files = await exportFiles();
-    } catch {
-      return toast("Không đọc được ảnh phiếu hoặc tài liệu nên chưa tạo được bản sao lưu.", "error");
-    }
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify({ ...data, photos, files })], { type: "application/json" }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `crm-timo-sao-luu-${today()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const restore = async (f: File) => {
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(await f.text());
-    } catch {
-      // Không phải JSON: rơi xuống câu báo lỗi bên dưới.
-    }
-    if (!isData(parsed)) return toast("Tệp này không phải bản sao lưu của CRM TIMO.", "error");
-    // Tách ảnh và tệp ra để không ghi vào sổ.
-    const { photos, files, ...book } = parsed as Data & { photos?: unknown; files?: unknown };
-    const next = upgrade(book);
-    ask({
-      title: "Thay toàn bộ sổ hiện tại?",
-      body: `Bản sao lưu có ${next.rolls.length} cây vải, ${next.customers.length} khách, ${next.slips.length} phiếu xuất và ${next.orders.length} đơn đặt hàng. Sổ đang mở sẽ bị thay thế.`,
-      action: "Khôi phục",
-      done: "Đã khôi phục bản sao lưu.",
-      next: () => next,
-      photos,
-      files,
-    });
-  };
-
-  const apply = async ({ next: make, photos, files, done }: Pending) => {
-    try {
-      await importPhotos(photos);
-      await importFiles(files);
-    } catch {
-      return toast("Không tải được ảnh phiếu hoặc tài liệu lên máy chủ nên sổ giữ nguyên.", "error");
-    }
-    // Vai trò là thiết lập của từng máy, khôi phục sổ không được đổi nó.
-    const next = { ...make(), role: data.role };
-    replaceData(next);
-    setForm(next.settings);
-    setBank({
-      bin: next.settings.bankBin,
-      account: next.settings.bankAccount,
-      holder: next.settings.bankHolder,
-    });
-    toast(done);
-    // Dọn ảnh và tệp cũ không xong cũng không ảnh hưởng sổ mới.
-    const used = [
-      ...next.orders.flatMap(orderPhotoIds),
-      ...next.products.flatMap((p) => p.photos),
-      ...(next.settings.logo ? [next.settings.logo] : []),
-    ];
-    await keepOnlyPhotos(used).catch(() => {});
-    await keepOnlyFiles(next.docs.map((x) => x.fileId)).catch(() => {});
   };
 
   const saveBank = () => {
@@ -458,91 +358,23 @@ export function SettingsView() {
           </Card>
 
           {data.role === "owner" && <OrderRulesCard />}
-          {/* Sao lưu, khôi phục và xoá sổ ảnh hưởng mọi người nên chỉ chủ xưởng dùng. */}
+          {/* Sao lưu, khôi phục, nhập xuất CSV và xoá sổ ảnh hưởng mọi người nên chỉ chủ xưởng dùng. */}
           {data.role === "owner" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Dữ liệu</CardTitle>
-                <CardDescription>
-                  Sổ được lưu trong cơ sở dữ liệu trên máy chủ, mọi máy cùng mở một sổ. Vẫn nên tải
-                  bản sao lưu trước khi làm việc lớn như khôi phục hay xoá sổ.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-5">
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" className="h-10" onClick={() => void download()}>
-                    <DownloadIcon />
-                    Tải bản sao lưu
-                  </Button>
-                  <Button variant="outline" className="h-10" onClick={() => file.current?.click()}>
-                    <UploadIcon />
-                    Khôi phục từ tệp
-                  </Button>
-                  <input
-                    ref={file}
-                    type="file"
-                    accept="application/json,.json"
-                    aria-label="Chọn tệp sao lưu"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (f) void restore(f);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2 border-t pt-5">
-                  <Button
-                    variant="destructive"
-                    className="h-10"
-                    onClick={() =>
-                      ask({
-                        title: "Xoá hết và bắt đầu sổ mới?",
-                        body: "Toàn bộ hàng, khách, phiếu, đơn đặt hàng kèm ảnh, tài liệu và công nợ sẽ mất. Thông tin cơ sở được giữ lại.",
-                        action: "Xoá hết",
-                        done: "Đã tạo sổ mới.",
-                        next: () => ({ ...emptyData(), settings: data.settings }),
-                      })
-                    }
-                  >
-                    Xoá hết, bắt đầu sổ mới
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="h-10"
-                    onClick={() =>
-                      ask({
-                        title: "Nạp lại dữ liệu mẫu?",
-                        body: `Sổ đang mở sẽ bị thay bằng dữ liệu mẫu. Thông tin cơ sở được giữ lại. ${
-                          sellers.length
-                            ? "Đơn mẫu được chia cho các tài khoản Bán hàng đang có."
-                            : "Chưa có tài khoản Bán hàng nào nên đơn mẫu để ở Chưa giao."
-                        }`,
-                        action: "Nạp dữ liệu mẫu",
-                        done: "Đã nạp dữ liệu mẫu.",
-                        next: () => ({ ...sampleData(sellers), settings: data.settings }),
-                      })
-                    }
-                  >
-                    Nạp lại dữ liệu mẫu
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+            <DataCard
+              onReplaced={(next) => {
+                // Sổ vừa bị thay: các form trên trang này lấy lại thông tin cơ sở của sổ mới.
+                setForm(next.settings);
+                setBank({
+                  bin: next.settings.bankBin,
+                  account: next.settings.bankAccount,
+                  holder: next.settings.bankHolder,
+                });
+                setOther(!!next.settings.bankBin && !bankOf(next.settings.bankBin));
+              }}
+            />
           )}
         </div>
       </div>
-
-      <Confirm
-        open={asking}
-        onOpenChange={setAsking}
-        title={pending?.title ?? ""}
-        body={pending?.body ?? ""}
-        action={pending?.action ?? ""}
-        onConfirm={() => {
-          if (pending) void apply(pending);
-        }}
-      />
     </>
   );
 }

@@ -347,6 +347,18 @@ export function replaceData(next: Data) {
   schedule();
 }
 
+/**
+ * Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục) rồi chờ máy chủ trả lời. Trả về true khi máy chủ đã nhận.
+ * Máy chủ từ chối thì sổ cũ được tải lại và câu báo lỗi đã hiện; mất mạng thì thay đổi còn chờ gửi. Cả hai
+ * trường hợp đều trả về false, để nơi gọi chưa dọn ảnh và tệp của sổ cũ.
+ */
+export async function replaceBook(next: Data): Promise<boolean> {
+  replaceData(next);
+  const mine = cache;
+  await flush();
+  return !pending && cache === mine;
+}
+
 // Ảnh chụp của bản đang hiện, để so nhanh xem một nghiệp vụ đổi những bảng nào.
 const snapshots = new WeakMap<Data, Snapshot>();
 function snapshotFor(d: Data) {

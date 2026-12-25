@@ -235,6 +235,28 @@ function lockedError(retryAfter: number) {
 
 const clearAttempts = (key: string) => pool().query("DELETE FROM login_throttle WHERE key = $1", [key]);
 
+/**
+ * Hỏi lại mật khẩu của người đang đăng nhập trước một việc không hoàn tác được (thay cả sổ). Sai quá số lần
+ * thì khoá việc xác nhận một lúc, như đăng nhập, để máy đang mở sẵn phiên không bị dò mật khẩu.
+ */
+export async function confirmPassword(userId: number, password: unknown) {
+  if (typeof password !== "string" || !password || password.length > 1024)
+    throw new HttpError(400, "Hãy nhập mật khẩu của bạn.", { code: "wrong_password" });
+  // Khoá riêng với đăng nhập, và dài hơn mọi khoá đăng nhập (tối đa 64 ký tự) để không ai gõ tên đăng nhập
+  // trùng khoá này mà khoá được việc xác nhận.
+  const key = `confirm-password:${userId}:`.padEnd(72, "-");
+  const attempt = await reserveAttempt(key);
+  if (attempt.locked) throw lockedError(attempt.retryAfter);
+  const row = (await pool().query("SELECT password_hash FROM users WHERE id = $1 AND active", [userId])).rows[0];
+  const ok = row ? await verifyPassword(password, row.password_hash) : await verifyDummy(password);
+  if (!ok) {
+    if (attempt.lastChance) throw lockedError(LOCK_MINUTES * 60);
+    // 400 chứ không phải 401: phiên vẫn còn, chỉ là mật khẩu gõ lại chưa đúng.
+    throw new HttpError(400, "Mật khẩu không đúng.", { code: "wrong_password" });
+  }
+  await clearAttempts(key);
+}
+
 export type LoginResult = { user: SessionUser; token: string };
 
 /**

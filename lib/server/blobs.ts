@@ -35,17 +35,39 @@ export const exportFiles = async () =>
     data: dataUrl(r.type, r.data),
   }));
 
-/** `{ ids }` xoá đúng các mã đó; `{ keep }` xoá mọi thứ trừ các mã đó. */
+/**
+ * Mã ảnh hoặc tệp mà một bản sao lưu trên máy chủ còn nhắc tới (lib/server/backups.ts). Chúng chưa được xoá
+ * dù sổ đang dùng đã bỏ, để khôi phục bản sao lưu là có lại đủ ảnh. Cơ sở dữ liệu chưa có bảng bản sao lưu
+ * (chưa chạy migration 0016) thì không có gì phải giữ.
+ */
+async function pinned(table: "photos" | "files"): Promise<string[]> {
+  const col = table === "photos" ? "photo_ids" : "file_ids";
+  try {
+    const { rows } = await pool().query(`SELECT DISTINCT unnest(${col}) AS id FROM book_backups`);
+    return rows.map((r) => r.id as string);
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === "42P01") return [];
+    throw e;
+  }
+}
+
+/** `{ ids }` xoá đúng các mã đó; `{ keep }` xoá mọi thứ trừ các mã đó. Ảnh, tệp của bản sao lưu thì luôn ở lại. */
 export async function deleteBlobs(table: "photos" | "files", body: unknown) {
   const { ids, keep } = (body ?? {}) as { ids?: unknown; keep?: unknown };
   const strings = (x: unknown): x is string[] =>
     Array.isArray(x) && x.every((s) => typeof s === "string");
+  if (!strings(ids) && !strings(keep)) throw new HttpError(400, "Cần danh sách ids hoặc keep.");
+  const held = await pinned(table);
   if (strings(ids)) {
-    await pool().query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]);
-  } else if (strings(keep)) {
-    await pool().query(`DELETE FROM ${table} WHERE NOT (id = ANY($1::text[]))`, [keep]);
+    await pool().query(
+      `DELETE FROM ${table} WHERE id = ANY($1::text[]) AND NOT (id = ANY($2::text[]))`,
+      [ids, held],
+    );
   } else {
-    throw new HttpError(400, "Cần danh sách ids hoặc keep.");
+    await pool().query(
+      `DELETE FROM ${table} WHERE NOT (id = ANY($1::text[])) AND NOT (id = ANY($2::text[]))`,
+      [keep, held],
+    );
   }
 }
 

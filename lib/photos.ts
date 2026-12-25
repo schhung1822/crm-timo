@@ -1,6 +1,6 @@
 "use client";
 
-import { asJson, batches, call } from "./api";
+import { asDataUrl, asJson, batches, blobOrNull, call, pooled } from "./api";
 
 /**
  * Ảnh phiếu và ảnh mã hàng. Sổ chỉ giữ mã ảnh; ảnh đã thu nhỏ nằm trong cơ sở dữ liệu của máy chủ.
@@ -62,8 +62,28 @@ export async function keepOnlyPhotos(ids: string[]) {
   await call("/api/photos", { method: "DELETE", ...asJson({ keep: stored(ids) }) });
 }
 
-export async function exportPhotos(): Promise<PhotoBackup[]> {
-  return (await call("/api/photos")).json();
+/**
+ * Đọc từng ảnh theo mã để đưa vào bản sao lưu. Mỗi ảnh là một lần hỏi riêng nên không có phản hồi nào quá lớn
+ * (máy chủ giới hạn vài MB mỗi phản hồi). Ảnh không còn trên máy chủ thì bỏ qua; `onEach` báo tiến độ.
+ */
+export async function exportPhotos(
+  ids: string[],
+  onEach?: (done: number, total: number) => void,
+): Promise<PhotoBackup[]> {
+  const list = stored(ids);
+  const out: PhotoBackup[] = [];
+  let done = 0;
+  await pooled(list, async (id) => {
+    const [full, thumb] = await Promise.all(
+      (["full", "thumb"] as const).map((size) =>
+        blobOrNull(`/api/photos/${encodeURIComponent(id)}?size=${size}`),
+      ),
+    );
+    if (full && thumb)
+      out.push({ id, full: await asDataUrl(full, "image/jpeg"), thumb: await asDataUrl(thumb, "image/jpeg") });
+    onEach?.(++done, list.length);
+  });
+  return out;
 }
 
 export async function importPhotos(list: unknown) {

@@ -42,8 +42,41 @@ export async function call(input: string, init?: RequestInit) {
   return res;
 }
 
-/** Chia danh sách thành các lô có tổng "kích thước" không quá `max`, để không gửi một yêu cầu quá lớn. */
-export function batches<T>(items: T[], size: (x: T) => number, max = 8 * 1024 * 1024): T[][] {
+/** Nội dung ở một địa chỉ của ứng dụng; null nếu máy chủ báo không còn (404). */
+export async function blobOrNull(url: string): Promise<Blob | null> {
+  const res = await fetch(url, { cache: "no-store" });
+  if (res.status === 404) return null;
+  if (!res.ok) throw await failure(res);
+  return res.blob();
+}
+
+/** "data:<loại>;base64,…" của một tệp; `type` ghi đè loại máy chủ báo. Chỉ chạy trong trình duyệt. */
+export function asDataUrl(blob: Blob, type?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Không đọc được tệp."));
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(type ? `data:${type};base64,${url.slice(url.indexOf(",") + 1)}` : url);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Chạy `work` cho từng phần tử, mỗi lúc không quá `limit` việc, để không dồn hàng trăm yêu cầu một lượt. */
+export async function pooled<T>(items: T[], work: (item: T) => Promise<void>, limit = 4) {
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) await work(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+}
+
+/**
+ * Chia danh sách thành các lô có tổng "kích thước" không quá `max`, để không gửi một yêu cầu quá lớn. Mặc định
+ * 3 MB: máy chủ đang chạy trên dịch vụ chỉ nhận thân yêu cầu tới khoảng 4,5 MB.
+ */
+export function batches<T>(items: T[], size: (x: T) => number, max = 3 * 1024 * 1024): T[][] {
   const out: T[][] = [];
   let current: T[] = [];
   let total = 0;
