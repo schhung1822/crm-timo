@@ -8,8 +8,10 @@ import { BrandIcon } from "@/components/app/brand-icon";
 import { DocHeader, PayQr } from "@/components/app/doc-header";
 import {
   CustomerLines,
+  ProductCell,
   Signatures,
   slipCell,
+  SlipColor,
   slipFootLabel,
   slipHead,
   slipLabel,
@@ -24,8 +26,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { fold, money, num } from "@/lib/format";
-import { orderLineTotal, orderQr, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "@/lib/orders";
+import { orderLineColorCode } from "@/lib/fabrics";
+import { money, num, sameRuns } from "@/lib/format";
+import {
+  orderLineTotal,
+  orderNoText,
+  orderQr,
+  orderTotal,
+  qtyNum,
+  SLIP_ROWS,
+  UNIT_LABEL,
+} from "@/lib/orders";
+import { orderBranchName } from "@/lib/places";
 import { downloadFile, shareFile, ZALO } from "@/lib/share";
 import { orderSlipImage } from "@/lib/slip-image";
 import { useOrderStaff } from "@/lib/staff";
@@ -47,6 +59,9 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
   const total = orderTotal(order);
   const qr = orderQr(order);
   const blanks = Math.max(0, SLIP_ROWS - order.lines.length);
+  const branch = orderBranchName(data, order);
+  // Một sản phẩm đặt nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
+  const spans = sameRuns(order.lines.map((l) => l.product));
 
   return (
     <article
@@ -55,7 +70,10 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
         className,
       )}
     >
-      <DocHeader title="PHIẾU ĐẶT HÀNG" lines={[`Số ${order.no}`]} />
+      <DocHeader
+        title="PHIẾU ĐẶT HÀNG"
+        lines={[`Số ${orderNoText(data, order)}`, ...(branch ? [`Chi nhánh ${branch}`] : [])]}
+      />
 
       <CustomerLines
         name={order.customer}
@@ -76,12 +94,13 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
         </thead>
         <tbody>
           {order.lines.map((l, i) => {
-            const first = i === 0 || fold(order.lines[i - 1].product) !== fold(l.product);
             const amount = orderLineTotal(l);
             return (
-              <tr key={i} className="break-inside-avoid">
-                <td className={cn(cell, "font-bold")}>{first ? l.product : ""}</td>
-                <td className={cell}>{l.color || "—"}</td>
+              <tr key={i}>
+                <ProductCell rows={spans[i]} name={l.product} />
+                <td className={cell}>
+                  <SlipColor code={orderLineColorCode(data, l)} name={l.color} />
+                </td>
                 <td className={cn(cell, "text-right whitespace-nowrap")}>
                   {l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—"}
                   {l.unit !== l.per && l.actual > 0 && (
@@ -205,12 +224,15 @@ export function SlipActions({ order, className }: { order: Order; className?: st
   const seller = useOrderStaff()(order);
   const customer = data.customers.find((c) => c.id === order.customerId);
   const key = JSON.stringify([
-    order.no,
+    orderNoText(data, order),
     order.customer,
     order.date,
     order.lines,
+    // Mã màu in trên phiếu lấy từ Bảng thông tin vải: mã đổi thì vẽ lại ảnh.
+    order.lines.map((l) => orderLineColorCode(data, l)),
     order.deposit,
     order.note,
+    orderBranchName(data, order),
     seller,
     customer?.phone,
     customer?.address,

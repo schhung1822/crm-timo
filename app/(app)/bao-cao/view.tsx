@@ -32,6 +32,7 @@ import {
   today,
 } from "@/lib/format";
 import { awaitingPayment, isWaiting, orderReady, orderTotal } from "@/lib/orders";
+import { manyBranches, manyWarehouses, orderBranch, warehouseSpread } from "@/lib/places";
 import {
   daysSince,
   KIND_LABEL,
@@ -44,7 +45,7 @@ import {
   slipRolls,
   type DocKind,
 } from "@/lib/queries";
-import { useData } from "@/lib/store";
+import { useData, useSessionUser } from "@/lib/store";
 import { ProfitSection, SalesSection } from "./profit-card";
 
 type Row = { name: string; kg: number; total: number };
@@ -94,6 +95,8 @@ export function ReportView() {
   const sees = useCanSee();
   const canSeeCost = sees("suppliers");
   const [ym, setYm] = useState(() => today().slice(0, 7));
+  // Người chỉ thấy đơn của mình thì số theo chi nhánh không đủ, nên không hiện.
+  const ownOnly = !!useSessionUser()?.ownOrdersOnly;
   const [doc, setDoc] = useState<DocRef | null>(null);
   useLayoutEffect(() => () => setDoc(null), []);
   // Tháng đang mở hết danh sách chứng từ; đổi tháng thì tự gọn lại.
@@ -250,6 +253,11 @@ export function ReportView() {
                   {stockByFabric.length > TOP && `, còn ${stockByFabric.length - TOP} loại nữa`}
                   {uncosted > 0 && `. ${num(uncosted)} cây chưa ghi giá nhập`}.
                 </p>
+                {manyWarehouses(data) && inStock.length > 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Theo kho: {warehouseSpread(data, inStock)}.
+                  </p>
+                )}
               </TabsContent>
               <TabsContent value="colors">
                 {stockByColor.length === 0 ? (
@@ -408,6 +416,33 @@ export function ReportView() {
           </CardContent>
         </Card>
       </div>
+
+      {manyBranches(data) && !ownOnly && (
+        <Card size="sm" className="mt-3">
+          <CardContent>
+            <h3 className="mb-3 font-semibold">Đơn đặt trong tháng theo chi nhánh</h3>
+            <BarList
+              rows={data.branches.map((b) => {
+                const orders = data.orders.filter(
+                  (o) => inMonth(o) && orderBranch(data, o) === b.id,
+                );
+                const value = orders.reduce((n, o) => n + (orderTotal(o) ?? 0), 0);
+                return {
+                  key: b.id,
+                  name: b.name,
+                  value,
+                  text: compactMoney(value),
+                  note: `${num(orders.length)} đơn`,
+                };
+              })}
+            />
+            <p className="mt-3 text-xs text-muted-foreground">
+              Tính theo ngày đặt và giá bán trên đơn; đơn chưa đủ số lượng để tính tiền thì mới đếm
+              đơn, chưa cộng tiền.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {canSeeCost ? (
         <ProfitSection ym={ym} months={shown.map((p) => p.ym)} onSelect={setYm} />

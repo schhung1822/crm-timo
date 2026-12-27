@@ -12,6 +12,7 @@ import {
   type LeadSource,
 } from "../leads";
 import { HttpError, pool, toHttpError, transaction } from "./db";
+import { kieBase, kieChat, textPart } from "./kie";
 import {
   beginRun,
   distribute,
@@ -38,7 +39,6 @@ import { notifyNewLeads } from "./zalo";
 
 const env = (k: string) => process.env[k]?.trim() ?? "";
 const apifyBase = () => (env("APIFY_BASE_URL") || "https://api.apify.com").replace(/\/+$/, "");
-const kieBase = () => (env("KIE_BASE_URL") || "https://api.kie.ai").replace(/\/+$/, "");
 /**
  * Actor quét hội nhóm; trong đường dẫn API, dấu "/" giữa tên tài khoản và tên actor viết thành "~".
  * Đầu vào, cách đọc kết quả và bảng giá (APIFY_PRICE) bên dưới đều viết theo actor mặc định này.
@@ -313,96 +313,13 @@ export async function testApify() {
 // AI trên kie.ai
 // ---------------------------------------------------------------------------
 
-function kieError(code: number, model: string, detail?: string) {
-  if (code === 401) return new HttpError(502, "KIE_API_KEY không đúng hoặc đã bị thu hồi.");
-  if (code === 402) return new HttpError(502, "Tài khoản kie.ai đã hết credit.");
-  if (code === 404)
-    return new HttpError(
-      502,
-      `kie.ai không có model "${model}". Hãy kiểm tra lại tên model ở Cài đặt quét.`,
-    );
-  if (code === 429) return new HttpError(502, "kie.ai báo đang gọi quá nhanh. Hãy thử lại sau ít phút.");
-  if (code === 455) return new HttpError(502, "kie.ai đang bảo trì. Hãy thử lại sau.");
-  return new HttpError(502, `kie.ai báo lỗi ${code}${detail ? `: ${detail.slice(0, 200)}` : ""}.`);
-}
-
-/** Nội dung trả lời có thể là chuỗi hoặc mảng các phần `{ type: "text", text }`. */
-function partsText(c: unknown): string {
-  if (typeof c === "string") return c;
-  if (Array.isArray(c))
-    return c.map((p) => (p && typeof p === "object" ? text((p as { text?: unknown }).text) : "")).join("");
-  return "";
-}
-
-type ChatBody = {
-  code?: unknown;
-  msg?: unknown;
-  error?: { message?: unknown } | null;
-  choices?: { message?: { content?: unknown }; delta?: { content?: unknown } }[];
-};
-
-/** Đọc câu trả lời của kie.ai: JSON thường, hoặc dòng sự kiện nếu model vẫn trả kiểu truyền dần. */
-export function readChat(raw: string, status: number, model: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("data:")) {
-    let out = "";
-    for (const line of trimmed.split(/\r?\n/)) {
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const j = JSON.parse(payload) as ChatBody;
-        out += partsText(j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content);
-      } catch {
-        // Dòng không phải JSON: bỏ qua.
-      }
-    }
-    if (out) return out;
-    throw new HttpError(502, "kie.ai không trả về nội dung.");
-  }
-  let j: ChatBody;
-  try {
-    j = JSON.parse(trimmed) as ChatBody;
-  } catch {
-    if (status >= 400) throw kieError(status, model);
-    throw new HttpError(502, "kie.ai trả về nội dung không đọc được.");
-  }
-  // kie.ai có khi báo lỗi bằng { code, msg } dù mã HTTP vẫn là 200.
-  const code = typeof j.code === "number" ? j.code : status;
-  if (j.error || code >= 400)
-    throw kieError(code >= 400 ? code : 500, model, text(j.msg) || text(j.error?.message));
-  const content = partsText(j.choices?.[0]?.message?.content);
-  if (!content) throw new HttpError(502, "kie.ai không trả về nội dung.");
-  return content;
-}
-
-async function kieChat(model: string, system: string, user: string): Promise<string> {
-  const key = env("KIE_API_KEY");
-  if (!key) throw new HttpError(503, "Chưa có KIE_API_KEY trong tệp .env.");
-  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(model))
-    throw new HttpError(422, "Tên model AI không hợp lệ.");
-  const part = (t: string) => [{ type: "text", text: t }];
-  let res: Response;
-  try {
-    res = await fetch(`${kieBase()}/${model}/v1/chat/completions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: [
-          { role: "system", content: part(system) },
-          { role: "user", content: part(user) },
-        ],
-        stream: false,
-        // Việc phân loại đơn giản, không cần suy luận sâu (mặc định của các model GPT trên kie.ai là "high").
-        ...(model.toLowerCase().startsWith("gpt-") ? { reasoning_effort: "low" } : {}),
-      }),
-      signal: AbortSignal.timeout(120_000),
-    });
-  } catch (e) {
-    throw new HttpError(502, `Không nối được kie.ai (${reason(e)}).`);
-  }
-  return readChat(await res.text(), res.status, model);
-}
+// Phần gọi kie.ai (đọc câu trả lời, đổi mã lỗi thành câu báo) nằm ở lib/server/kie.ts, dùng chung với việc đọc
+// ảnh thẻ màu của Bảng thông tin vải.
+const askAi = (model: string, system: string, user: string) =>
+  kieChat(model, [
+    { role: "system", content: [textPart(system)] },
+    { role: "user", content: [textPart(user)] },
+  ]);
 
 export type Verdict = { type: "buy" | "sell" | "other"; need: string; phones: string[] };
 
@@ -472,7 +389,7 @@ export async function classifyBatch(
 ): Promise<(Verdict | null)[]> {
   const ask = async () =>
     parseVerdicts(
-      await kieChat(settings.model, systemPrompt(settings.criteria), userPrompt(posts)),
+      await askAi(settings.model, systemPrompt(settings.criteria), userPrompt(posts)),
       posts,
     );
   try {

@@ -10,12 +10,16 @@ import { BrandIcon } from "@/components/app/brand-icon";
 import { DocHeader, PayQr } from "@/components/app/doc-header";
 import {
   CustomerLines,
+  ProductCell,
   Signatures,
   slipCell,
+  SlipColor,
   slipFootLabel,
   slipHead,
 } from "@/components/app/slip-paper";
-import { fold, kgNum, money, moneyInWords, num } from "@/lib/format";
+import { returnItemColorCode, slipLineColorCode, withColorCode } from "@/lib/fabrics";
+import { kgNum, money, moneyInWords, num, sameRuns } from "@/lib/format";
+import { slipWarehouseName } from "@/lib/places";
 import {
   balanceOf,
   ledger,
@@ -62,9 +66,20 @@ function Preview({ doc }: { doc: DocRef }) {
   const isSlip = doc.kind === "slip" || doc.kind === "draft";
   const info = docInfo(data, doc);
   const no = info?.record.no ?? "";
+  // Mã màu in trên phiếu lấy từ Bảng thông tin vải: mã đổi thì vẽ lại ảnh.
+  const record = info?.record;
+  const codes = !record
+    ? ""
+    : "lines" in record
+      ? record.lines.map((l) => slipLineColorCode(data, l)).join()
+      : "items" in record
+        ? record.items.map((i) => returnItemColorCode(data, record, i)).join()
+        : "";
   const image = useImageFile(
     `${no || "phieu"}.png`,
-    `${doc.kind}-${no}-${info?.delta}-${info?.after}-${hide}`,
+    `${doc.kind}-${no}-${info?.delta}-${info?.after}-${hide}-${codes}-${
+      record && "lines" in record ? slipWarehouseName(data, record) : ""
+    }`,
     async () => {
       if (!info) throw new Error("Không có phiếu");
       const source = { kind: doc.kind, record: info.record } as DocImage;
@@ -144,7 +159,15 @@ function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) 
 
   return (
     <article className="@container flex flex-col gap-3 text-[13px] leading-snug text-black">
-      <DocHeader title={TITLES[doc.kind]} lines={[`Số ${record.no}`]} />
+      <DocHeader
+        title={TITLES[doc.kind]}
+        lines={[
+          `Số ${record.no}`,
+          ...("lines" in record && slipWarehouseName(data, record)
+            ? [`Kho xuất: ${slipWarehouseName(data, record)}`]
+            : []),
+        ]}
+      />
 
       <CustomerLines
         name={customer.name}
@@ -167,7 +190,9 @@ function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) 
             {record.items.map((i) => (
               <tr key={`${i.line}-${i.roll}`} className="break-inside-avoid">
                 <td className={cell}>
-                  {[i.label, i.color].filter(Boolean).join(", ")}
+                  {[i.label, withColorCode(returnItemColorCode(data, record, i), i.color)]
+                    .filter(Boolean)
+                    .join(", ")}
                   {i.roll === null && " (cắt ký lẻ)"}
                 </td>
                 <td className={`${cell} text-right`}>{kgNum(i.kg)}</td>
@@ -244,6 +269,8 @@ function Blanks({ rows, cols }: { rows: number; cols: number }) {
 
 function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean }) {
   const cols = hide ? 4 : 6;
+  // Một sản phẩm xuất nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
+  const spans = sameRuns(slip.lines.map((l) => l.label));
   return (
     <table className="w-full border-collapse">
       <thead>
@@ -258,13 +285,12 @@ function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean
       </thead>
       <tbody>
         {slip.lines.map((l, i) => {
-          const same = i > 0 && fold(slip.lines[i - 1].label) === fold(l.label);
           const lots = lotsOf(data, l);
           return (
-            <tr key={i} className="break-inside-avoid">
-              <td className={`${cell} font-bold`}>{same ? "" : l.label}</td>
+            <tr key={i}>
+              <ProductCell rows={spans[i]} name={l.label} />
               <td className={cell}>
-                {l.color || "—"}
+                <SlipColor code={slipLineColorCode(data, l)} name={l.color} />
                 <div className="text-[0.85em] text-neutral-600">
                   {l.rolls.map((r) => kgNum(r.kg)).join(" · ")}
                   {lots.length > 0 && ` (mẻ ${lots.join(", ")})`}

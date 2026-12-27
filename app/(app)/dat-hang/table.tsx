@@ -8,7 +8,9 @@ import { Empty, Pager } from "@/components/app/bits";
 import { StageDot, StagePicker } from "@/components/app/stage";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, money } from "@/lib/format";
-import { orderLineText, orderTotal, STAGES } from "@/lib/orders";
+import { orderLineText, orderNoText, orderTotal, STAGES } from "@/lib/orders";
+import { orderBranchName } from "@/lib/places";
+import { useData } from "@/lib/store";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { SlipThumb } from "./order-slip";
@@ -30,6 +32,7 @@ export function OrderTable({
   const [page, setPage] = useState(1);
   const readOnly = useReadOnly();
   const staffOf = useOrderStaff();
+  const data = useData();
   const rows = orders
     .filter((o) => stage === "all" || o.stage === stage)
     .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
@@ -103,8 +106,9 @@ export function OrderTable({
                     {o.customer}
                   </button>
                   <span className="text-muted-foreground">
-                    {o.no}
+                    {orderNoText(data, o)}
                     <span className="lg:hidden">, {date(o.date).slice(0, 5)}</span>
+                    {orderBranchName(data, o) && <>, {orderBranchName(data, o)}</>}
                     {staffOf(o) && <>, {staffOf(o)}</>}
                   </span>
                   <LabelChips ids={o.labels} />

@@ -8,6 +8,7 @@ import { listColors } from "./colors";
 import { readLegacy, retireLegacy, uploadLegacyMedia } from "./legacy";
 import { noteUnread } from "./notify";
 import { upgradeOrder } from "./orders";
+import { carryPlaces } from "./places";
 import { forbiddenChange, rollChanges, sectionInfo, sectionOfPath } from "./permissions";
 import { addSampleOrders, emptyData, sampleData, seedPalette } from "./sample";
 import { installAuthRedirects } from "./session";
@@ -39,8 +40,12 @@ export function isData(x: unknown): x is Data {
   );
 }
 
-/** Bổ sung các phần mới thêm cho sổ lưu từ bản trước. */
-export function upgrade(old: Data): Data {
+/**
+ * Bổ sung các phần mới thêm cho sổ lưu từ bản trước. `places`: danh sách kho và chi nhánh dùng cho sổ chưa có
+ * (bản sao lưu cũ khôi phục vào sổ đang mở thì giữ các kho, chi nhánh đang khai báo); không truyền thì lấy danh
+ * sách mặc định.
+ */
+export function upgrade(old: Data, places?: Pick<Data, "branches" | "warehouses">): Data {
   const empty = emptyData();
   const d: Data = {
     ...empty,
@@ -56,6 +61,12 @@ export function upgrade(old: Data): Data {
   }
   if (!old.labels) d.seq.id += empty.labels.length;
   if (!old.labels) d.labels = empty.labels.map((l, i) => ({ ...l, id: d.seq.id - i }));
+  // Sổ cũ chưa có kho và chi nhánh: mã của hai danh sách nối tiếp bộ đếm của chính sổ đó.
+  if (!old.branches && !old.warehouses) carryPlaces(d, places ?? empty);
+  else {
+    d.branches = old.branches ?? [];
+    d.warehouses = old.warehouses ?? [];
+  }
   // `??=` vì sổ lưu từ bản trước chưa có các trường này.
   for (const p of d.products) {
     p.photos ??= [];
@@ -71,12 +82,17 @@ export function upgrade(old: Data): Data {
   for (const r of d.rolls) {
     r.orderId ??= null;
     r.cost ??= 0;
+    r.warehouseId ??= null;
   }
   for (const s of d.slips) {
     s.orderId ??= null;
+    s.warehouseId ??= null;
     for (const l of s.lines) l.core ??= 0;
   }
+  for (const i of d.imports) i.warehouseId ??= null;
   for (const r of d.receipts) r.orderId ??= null;
+  // Trước khi có đơn vị vận chuyển, cả danh sách đều là nhà cung cấp vải.
+  for (const s of d.suppliers) s.kind ??= "fabric";
   for (const o of d.orders) upgradeOrder(d, o);
   if (!old.orders && d.sample) addSampleOrders(d);
   if (!old.docs && d.sample) addSampleDocs(d);
@@ -130,7 +146,13 @@ function setUser(next: SessionUser | undefined) {
 
 /** Dùng bản sổ từ máy chủ làm bản hiện tại. */
 function adopt(nextRev: number, data: Data) {
-  cache = { ...data, role: user?.role ?? data.role };
+  cache = {
+    ...data,
+    // Máy chủ bản cũ hơn (đang cập nhật dở) chưa gửi hai danh sách này.
+    branches: data.branches ?? [],
+    warehouses: data.warehouses ?? [],
+    role: user?.role ?? data.role,
+  };
   synced = snapshotOf(cache);
   rev = nextRev;
   pending = false;

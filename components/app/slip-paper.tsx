@@ -1,9 +1,13 @@
 import { cn } from "cn";
 import { longDate } from "@/lib/format";
 
-/** Ô kẻ mực đỏ như phiếu giấy. Phiếu hẹp (điện thoại) thì chữ nhỏ lại, nhờ container query trên <article>. */
-export const slipCell =
-  "border border-slip px-1 py-1 align-top text-[11px] @sm:px-2 @sm:py-1.5 @sm:text-[13px]";
+const cellBox = "border border-slip px-1 py-1 text-[11px] @sm:px-2 @sm:py-1.5 @sm:text-[13px]";
+/**
+ * Ô kẻ mực đỏ như phiếu giấy. Phiếu hẹp (điện thoại) thì chữ nhỏ lại, nhờ container query trên <article>.
+ * Khi in, ô không bị cắt đôi giữa hai trang. Luật này đặt ở ô chứ không ở cả dòng <tr>: dòng mở đầu một ô gộp
+ * mà cấm ngắt thì trình duyệt coi cả nhóm dòng là một khối, nhóm dài hơn một trang sẽ đẩy cả bảng sang trang sau.
+ */
+export const slipCell = `${cellBox} break-inside-avoid align-top`;
 export const slipHead = cn(slipCell, "text-center font-bold text-slip");
 /** Nhãn chữ đỏ, ví dụ "Khách hàng:" */
 export const slipLabel = "font-bold text-slip";
@@ -51,5 +55,29 @@ export function Signatures({ who, hint }: { who: string[]; hint?: string | null 
         </div>
       ))}
     </footer>
+  );
+}
+
+/**
+ * Ô tên sản phẩm. Các dòng liền nhau cùng một sản phẩm (nhiều màu) dùng chung một ô gộp, tên nằm giữa ô.
+ * `rows` lấy từ `sameRuns`: số dòng ô này chiếm, 0 là dòng đã nằm trong ô gộp phía trên nên không vẽ ô.
+ * Ô gộp được phép nối sang trang sau khi in, nên không mang luật cấm ngắt của `slipCell`.
+ */
+export function ProductCell({ rows, name }: { rows: number; name: string }) {
+  if (rows === 0) return null;
+  return (
+    <td rowSpan={rows} className={cn(rows > 1 ? `${cellBox} align-middle` : slipCell, "font-bold")}>
+      {name}
+    </td>
+  );
+}
+
+/** Tên màu trên phiếu, mã màu in đậm đứng trước: "05 Xanh đậu". Dòng chưa ghi màu thì gạch ngang. */
+export function SlipColor({ code, name }: { code: string; name: string }) {
+  return (
+    <>
+      {code && name && <b className="tabular-nums">{code} </b>}
+      {name || "—"}
+    </>
   );
 }

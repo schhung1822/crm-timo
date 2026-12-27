@@ -2,8 +2,23 @@
 
 /** Vẽ phiếu và bảng công nợ thành ảnh PNG để gửi cho khách qua Zalo. */
 import mark from "@/public/img/logo/timo-mark-red.png";
-import { date, fold, kgNum, longDate, money, num, today } from "./format";
-import { orderLineTotal, orderQr, orderTotal, qtyNum, SLIP_ROWS, UNIT_LABEL } from "./orders";
+import {
+  orderLineColorCode,
+  returnItemColorCode,
+  slipLineColorCode,
+  withColorCode,
+} from "./fabrics";
+import { date, kgNum, longDate, money, num, sameRuns, today } from "./format";
+import {
+  orderLineTotal,
+  orderNoText,
+  orderQr,
+  orderTotal,
+  qtyNum,
+  SLIP_ROWS,
+  UNIT_LABEL,
+} from "./orders";
+import { orderBranchName, slipWarehouseName } from "./places";
 import { qrMatrix } from "./qr";
 import { bankOf, plainText, vietQrPayload } from "./vietqr";
 import {
@@ -53,23 +68,31 @@ function painter(height: number) {
     font(style);
     ctx.fillText(value, x, y);
   };
-  /** Chữ dài thì tự xuống dòng; trả về chiều cao đã dùng. */
-  const wrap = (value: string, x: number, y: number, width: number, style: Style = {}) => {
+  /** Chia chữ dài thành các dòng vừa bề ngang `width`. */
+  const split = (value: string, width: number, style: Style) => {
     font(style);
-    const step = (style.size ?? 15) * 1.45;
+    const lines: string[] = [];
     let line = "";
-    let used = 0;
     for (const word of value.split(" ")) {
       const next = line ? `${line} ${word}` : word;
       if (line && ctx.measureText(next).width > width) {
-        ctx.fillText(line, x, y + used);
-        used += step;
+        lines.push(line);
         line = word;
       } else line = next;
     }
-    ctx.fillText(line, x, y + used);
-    return used + step;
+    lines.push(line);
+    return lines;
   };
+  const stepOf = (style: Style) => (style.size ?? 15) * 1.45;
+  /** Chữ dài thì tự xuống dòng; trả về chiều cao đã dùng. */
+  const wrap = (value: string, x: number, y: number, width: number, style: Style = {}) => {
+    const lines = split(value, width, style);
+    lines.forEach((line, i) => ctx.fillText(line, x, y + i * stepOf(style)));
+    return lines.length * stepOf(style);
+  };
+  /** Chiều cao `wrap` sẽ dùng, chưa vẽ gì: để canh chữ vào giữa một ô gộp. */
+  const heightOf = (value: string, width: number, style: Style = {}) =>
+    split(value, width, style).length * stepOf(style);
   const rule = (y: number, color = LINE, weight = 1) => {
     ctx.fillStyle = color;
     ctx.fillRect(PAD, y, WIDTH - PAD * 2, weight);
@@ -89,7 +112,7 @@ function painter(height: number) {
       out.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob"))), "image/png"),
     );
   };
-  return { ctx, text, wrap, rule, box, finish };
+  return { ctx, text, wrap, heightOf, rule, box, finish };
 }
 
 type Painter = ReturnType<typeof painter>;
@@ -207,7 +230,10 @@ export const DOC_BLANKS = 4;
 
 const FULL = WIDTH - PAD * 2;
 
-type Cell = string | { text: string; sub?: string; bold?: boolean; color?: string; size?: number };
+/** `lead` là phần in đậm đứng trước `text` (mã màu trước tên màu); chỉ dùng cho ô canh trái. */
+type Cell =
+  | string
+  | { text: string; lead?: string; sub?: string; bold?: boolean; color?: string; size?: number };
 
 /** Dòng khách hàng, địa chỉ và ngày như phiếu giấy: nhãn đỏ, nội dung mực đen. */
 function customerRow(p: Painter, customer: Customer, iso: string, y: number) {
@@ -242,6 +268,11 @@ function redTable(
     heads: string[];
     align: CanvasTextAlign[];
     rows: Cell[][];
+    /**
+     * Gộp ô ở cột đầu (tên sản phẩm), lấy từ `sameRuns`: số dòng mà ô đầu của dòng này chiếm, 0 là dòng đã
+     * nằm trong ô gộp phía trên nên ô đầu của nó bị bỏ qua. Ô gộp chỉ viết `text`, nằm giữa ô theo chiều dọc.
+     */
+    merge?: number[];
     blanks?: number;
     total?: Cell[];
     foot?: [label: string, value: string, bold: boolean][];
@@ -252,34 +283,70 @@ function redTable(
   const left = cols[0];
   const edge = cols[n];
   const top = y;
-  const lines: number[] = [y];
+  /** Đường kẻ ngang: toạ độ y và điểm bắt đầu. Đường nằm trong ô gộp thì bắt đầu từ cột thứ hai. */
+  const lines: [y: number, from: number][] = [[y, left]];
   p.ctx.fillStyle = "#fff6f6";
   p.ctx.fillRect(left, y, edge - left, 28);
   o.heads.forEach((h, i) =>
     p.text(h, (cols[i] + cols[i + 1]) / 2, y + 7, { size: 13, bold: true, color: RED, align: "center" }),
   );
   y += 28;
-  lines.push(y);
+  lines.push([y, left]);
 
-  const draw = (c: Cell, i: number, at: number) => {
-    const cell = typeof c === "string" ? { text: c } : c;
+  const place = (i: number) => {
     const align = o.align[i];
     const x = align === "right" ? cols[i + 1] - 6 : align === "center" ? (cols[i] + cols[i + 1]) / 2 : cols[i] + 6;
-    const w = cols[i + 1] - cols[i] - 12;
+    return { align, x, w: cols[i + 1] - cols[i] - 12 };
+  };
+  const draw = (c: Cell, i: number, at: number) => {
+    const cell = typeof c === "string" ? { text: c } : c;
+    const { align, x, w } = place(i);
     let h = 0;
-    if (cell.text) h += p.wrap(cell.text, x, at, w, { size: cell.size ?? 14, color: cell.color ?? INK, bold: cell.bold, align });
+    // Mã màu in đậm rồi tới tên màu; tên dài thì xuống dòng thẳng hàng với chữ đầu của tên.
+    let lead = 0;
+    if (cell.lead && cell.text && align === "left") {
+      p.text(cell.lead, x, at, { size: cell.size ?? 14, color: cell.color ?? INK, bold: true });
+      const used = p.ctx.measureText(cell.lead).width + 5;
+      // Mã dài quá nửa ô thì tên màu xuống dòng dưới, khỏi đè lên mã.
+      if (used <= w / 2) lead = used;
+      else h += (cell.size ?? 14) * 1.45;
+    }
+    if (cell.text)
+      h += p.wrap(cell.text, x + lead, at + h, w - lead, { size: cell.size ?? 14, color: cell.color ?? INK, bold: cell.bold, align });
     if (cell.sub) h += p.wrap(cell.sub, x, at + h, w, { size: 11, color: MUTED, align });
     return h;
   };
-  const row = (cells: Cell[]) => {
-    const h = Math.max(16, ...cells.map((c, i) => draw(c, i, y + 5)));
+  /** Vẽ một dòng kể từ cột `from` (1 khi ô đầu thuộc một ô gộp), cao ít nhất `min`, rồi kẻ đường dưới nó. */
+  const row = (cells: Cell[], from = 0, min = 16, lineFrom = left) => {
+    const h = Math.max(min, ...cells.map((c, i) => (i < from ? 0 : draw(c, i, y + 5))));
     y += h + 6;
-    lines.push(y);
+    lines.push([y, lineFrom]);
   };
-  o.rows.forEach(row);
+  for (let r = 0; r < o.rows.length; ) {
+    const count = Math.max(1, o.merge?.[r] ?? 1);
+    if (count === 1) {
+      row(o.rows[r++]);
+      continue;
+    }
+    // Ô gộp: vẽ các cột còn lại của từng dòng trước, rồi viết tên vào giữa ô theo chiều dọc.
+    const first = o.rows[r][0];
+    const name = typeof first === "string" ? { text: first } : first;
+    const { align, x, w } = place(0);
+    const style = { size: name.size ?? 14, color: name.color ?? INK, bold: name.bold, align };
+    const need = p.heightOf(name.text, w, style);
+    const start = y;
+    for (let k = 1; k <= count; k++) {
+      const last = k === count;
+      // Tên dài hơn cả nhóm dòng thì nới dòng cuối cho đủ chỗ.
+      row(o.rows[r++], 1, last ? Math.max(16, need - (y - start)) : 16, last ? left : cols[1]);
+    }
+    // Canh theo phần chữ, không tính khoảng giãn dòng dưới dòng chữ cuối.
+    const ink = need - style.size * 0.45;
+    p.wrap(name.text, x, start + (y - start - ink) / 2 - 1, w, style);
+  }
   for (let i = o.rows.length; i < (o.blanks ?? 0); i++) {
     y += 26;
-    lines.push(y);
+    lines.push([y, left]);
   }
   if (o.total) row(o.total);
   const body = y;
@@ -288,9 +355,9 @@ function redTable(
     p.text(label, cols[n - 1] - 8, y + 6, { size: 14, bold: true, color: RED, align: "right" });
     p.text(value, edge - 6, y + 6, { size: 14, bold, color: INK, align: "right" });
     y += 28;
-    lines.push(y);
+    lines.push([y, left]);
   }
-  for (const l of lines) fillRed(p, left, l, edge, l + 1);
+  for (const [l, from] of lines) fillRed(p, from, l, edge, l + 1);
   for (const c of cols) fillRed(p, c, top, c + 1, body);
   for (const c of [left, cols[n - 1], edge]) fillRed(p, c, body, c + 1, y);
   return y + 16;
@@ -365,17 +432,21 @@ export async function documentImage(
         ? record.items.length * 50
         : 0;
   const p = painter(1300 + body);
-  let y = await heading(p, data, TITLE[doc.kind], [`Số ${record.no}`]);
+  const from = "lines" in record ? slipWarehouseName(data, record) : "";
+  let y = await heading(p, data, TITLE[doc.kind], [
+    `Số ${record.no}`,
+    ...(from ? [`Kho xuất: ${from}`] : []),
+  ]);
   y = customerRow(p, customer, record.date, y);
 
   if ("lines" in record) {
     const cored = (l: Slip["lines"][number]) => l.core > 0;
     const cols = hide ? [PAD, 170, 360, 424, right] : [PAD, 128, 262, 308, 388, 488, right];
-    const rows = record.lines.map((l, i): Cell[] => {
-      const same = i > 0 && fold(record.lines[i - 1].label) === fold(l.label);
+    const rows = record.lines.map((l): Cell[] => {
       const lots = lotsOf(data, l);
-      const first: Cell = { text: same ? "" : l.label, bold: true };
+      const first: Cell = { text: l.label, bold: true };
       const color: Cell = {
+        lead: l.color ? slipLineColorCode(data, l) : "",
         text: l.color || "—",
         sub: [l.rolls.map((r) => kgNum(r.kg)).join(" · "), lots.length && `mẻ ${lots.join(", ")}`]
           .filter(Boolean)
@@ -403,6 +474,8 @@ export async function documentImage(
         : ["Sản phẩm", "Mầu sắc", "Cây", "Số ký", "Đơn giá", "Thành tiền"],
       align: hide ? ["left", "left", "right", "right"] : ["left", "left", "right", "right", "right", "right"],
       rows,
+      // Một sản phẩm xuất nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
+      merge: sameRuns(record.lines.map((l) => l.label)),
       blanks: DOC_BLANKS,
       total,
     });
@@ -414,7 +487,8 @@ export async function documentImage(
       heads: ["Hàng trả lại", "Số ký", "Đơn giá"],
       align: ["left", "right", "right"],
       rows: record.items.map((i): Cell[] => [
-        [i.label, i.color].filter(Boolean).join(", ") + (i.roll === null ? " (cắt ký lẻ)" : ""),
+        [i.label, withColorCode(returnItemColorCode(data, record, i), i.color)].filter(Boolean).join(", ") +
+          (i.roll === null ? " (cắt ký lẻ)" : ""),
         kgNum(i.kg),
         num(i.price),
       ]),
@@ -498,7 +572,11 @@ export async function orderSlipImage(data: Data, order: Order, seller: string | 
   };
   const p = painter(1000 + order.lines.length * 90);
   // Ngày in ở dòng khách hàng như phiếu giấy, đầu phiếu chỉ còn số phiếu.
-  let y = await heading(p, data, "PHIẾU ĐẶT HÀNG", [`Số ${order.no}`]);
+  const branch = orderBranchName(data, order);
+  let y = await heading(p, data, "PHIẾU ĐẶT HÀNG", [
+    `Số ${orderNoText(data, order)}`,
+    ...(branch ? [`Chi nhánh ${branch}`] : []),
+  ]);
   y = customerRow(p, customer, order.date, y);
 
   const sum = orderTotal(order);
@@ -512,17 +590,18 @@ export async function orderSlipImage(data: Data, order: Order, seller: string | 
     cols: [PAD, 166, 298, 394, 498, right],
     heads: ["Sản phẩm", "Mầu sắc", "Số lượng", "Đơn giá", "Thành tiền"],
     align: ["left", "left", "right", "right", "right"],
-    rows: order.lines.map((l, i): Cell[] => {
-      const first = i === 0 || fold(order.lines[i - 1].product) !== fold(l.product);
+    rows: order.lines.map((l): Cell[] => {
       const amount = orderLineTotal(l);
       return [
-        { text: first ? l.product : "", bold: true },
-        l.color || "—",
+        { text: l.product, bold: true },
+        { lead: l.color ? orderLineColorCode(data, l) : "", text: l.color || "—" },
         l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—",
         { text: l.price > 0 ? `${num(l.price)} đ/${l.per}` : "—", size: 13 },
         amount === null ? "—" : money(amount),
       ];
     }),
+    // Một sản phẩm đặt nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
+    merge: sameRuns(order.lines.map((l) => l.product)),
     blanks: SLIP_ROWS,
     foot,
   });

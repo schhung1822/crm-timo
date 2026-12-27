@@ -29,6 +29,7 @@ import {
 import { importFiles, keepOnlyFiles } from "@/lib/files";
 import { dateTime } from "@/lib/format";
 import { mediaIds } from "@/lib/media";
+import { carryPlaces } from "@/lib/places";
 import { importPhotos, keepOnlyPhotos } from "@/lib/photos";
 import { emptyData, sampleData } from "@/lib/sample";
 import { messageOf } from "@/lib/session";
@@ -122,7 +123,7 @@ export function DataCard({ onReplaced }: { onReplaced: (next: Data) => void }) {
     if (!isData(parsed)) return toast("Tệp này không phải bản sao lưu của CRM TIMO.", "error");
     // Tách ảnh và tệp ra để không ghi vào sổ.
     const { photos, files, ...book } = parsed as Data & { photos?: unknown; files?: unknown };
-    const next = upgrade(book);
+    const next = upgrade(book, data);
     ask({
       reason: "restore",
       title: "Thay toàn bộ sổ hiện tại?",
@@ -139,7 +140,7 @@ export function DataCard({ onReplaced }: { onReplaced: (next: Data) => void }) {
   const fetchBackup = async (b: BackupInfo) => {
     setReading(b.id);
     try {
-      return upgrade(await readBackup(b.id));
+      return upgrade(await readBackup(b.id), data);
     } catch (e) {
       toast(messageOf(e), "error");
       setRound((n) => n + 1);
@@ -335,10 +336,10 @@ export function DataCard({ onReplaced }: { onReplaced: (next: Data) => void }) {
                 ask({
                   reason: "wipe",
                   title: "Xoá hết và bắt đầu sổ mới?",
-                  body: "Toàn bộ hàng, khách, phiếu, đơn đặt hàng kèm ảnh, tài liệu và công nợ sẽ mất khỏi sổ. Thông tin cơ sở được giữ lại.",
+                  body: "Toàn bộ hàng, khách, phiếu, đơn đặt hàng kèm ảnh, tài liệu và công nợ sẽ mất khỏi sổ. Thông tin cơ sở, danh sách kho và chi nhánh được giữ lại.",
                   action: "Xoá hết",
                   done: "Đã tạo sổ mới.",
-                  next: () => ({ ...emptyData(), settings: data.settings }),
+                  next: () => ({ ...carryPlaces(emptyData(), data), settings: data.settings }),
                 })
               }
             >

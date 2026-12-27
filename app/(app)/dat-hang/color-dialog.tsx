@@ -202,14 +202,17 @@ function ColorForm({
           "error",
         );
       if (q <= 0) continue;
-      // Màu đã có trên đơn thì giữ giá nhập và số thực về đã ghi.
+      // Màu đã có trên đơn thì giữ giá nhập, cước và số thực về đã ghi. Cước ghi theo mã vải, nên màu mới
+      // thêm vào một mã đã có cước thì mang luôn cước đó.
       const before = target.colors.find((c) => fold(c.name) === e.key);
+      const shipCny = target.colors.find((c) => c.shipCny > 0)?.shipCny ?? 0;
       out.push({
         key: nextKey(),
         name: e.name,
         qty: text,
         cost: before?.cost ?? 0,
         costCny: before?.costCny ?? 0,
+        shipCny: before?.shipCny ?? shipCny,
         actual: before?.actual ?? 0,
       });
     }

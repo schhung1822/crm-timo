@@ -202,7 +202,7 @@ export function FabricsView() {
                         ) : (
                           <>
                             {p.colors.slice(0, SWATCHES).map((c) => (
-                              <span key={c.name} title={c.name}>
+                              <span key={c.name} title={c.code ? `${c.code} ${c.name}` : c.name}>
                                 <Swatch hex={c.hex} className="size-5 rounded-md align-middle" />
                               </span>
                             ))}
@@ -226,7 +226,12 @@ export function FabricsView() {
         </TabsContent>
       </Tabs>
 
-      <FabricDialog target={target} canEdit={canEdit} onClose={() => setTarget(null)} />
+      <FabricDialog
+        target={target}
+        canEdit={canEdit}
+        onClose={() => setTarget(null)}
+        onOpen={(id, scan) => setTarget({ key: ++opened, id, scan })}
+      />
     </>
   );
 }

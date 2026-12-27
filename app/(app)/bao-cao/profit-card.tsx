@@ -48,12 +48,13 @@ export function ProfitSection({
       <h2 className="mt-6 mb-1 font-semibold">Doanh số và lợi nhuận theo đơn đặt hàng</h2>
       <p className="mb-2 text-sm text-muted-foreground">
         Các đơn đặt trong {month(ym)}: doanh thu theo giá bán, giá vốn theo giá nhập tệ nhân tỷ giá
-        của đơn, trừ chi phí khác. Lợi nhuận là số tạm tính.
+        của đơn, trừ cước vận chuyển (cũng ghi bằng tệ) và chi phí khác. Lợi nhuận là số tạm tính.
       </p>
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border lg:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border lg:grid-cols-5">
         {[
           { label: "Doanh thu", value: money(m.revenue) },
           { label: "Giá vốn tiền vải", value: money(m.cost) },
+          { label: "Cước vận chuyển", value: money(m.shipping) },
           { label: "Chi phí khác", value: money(m.other) },
           {
             label: "Lãi tạm tính",
@@ -62,7 +63,14 @@ export function ProfitSection({
             strong: true,
           },
         ].map((f) => (
-          <div key={f.label} className="flex min-w-0 flex-col bg-card px-3.5 py-3">
+          <div
+            key={f.label}
+            // Năm ô trên lưới hai cột: ô lãi đứng một mình thì trải hết hàng.
+            className={cn(
+              "flex min-w-0 flex-col bg-card px-3.5 py-3",
+              f.strong && "max-lg:col-span-2",
+            )}
+          >
             <dt className="truncate text-xs text-muted-foreground">{f.label}</dt>
             <dd className={cn("mt-1 text-xl leading-tight font-semibold", f.strong && "text-primary")}>
               {f.value}

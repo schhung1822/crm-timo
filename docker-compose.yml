@@ -1,4 +1,5 @@
 # Cơ sở dữ liệu cho môi trường phát triển. Chạy: npm run db:up
+# Chạy cả ứng dụng trong Docker (không cần Node trên máy): docker compose --profile app up -d --build
 name: crm-timo
 
 services:
@@ -22,6 +23,34 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  # Ứng dụng Next.js. Nằm trong profile "app" nên "npm run db:up" vẫn chỉ bật cơ sở dữ liệu như cũ.
+  app:
+    profiles: ["app"]
+    build: .
+    image: crm-timo-app
+    container_name: crm-timo-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Các khoá trong .env (ADMIN_*, APIFY_TOKEN, KIE_API_KEY, ZALO_BOT_TOKEN...) được đưa vào container lúc chạy.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Trong mạng của Docker, cơ sở dữ liệu là "db:5432", không phải localhost:5435 như trong .env.
+      DATABASE_URL: postgres://${POSTGRES_USER:-timo}:${POSTGRES_PASSWORD:-timo_dev}@db:5432/${POSTGRES_DB:-timo}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      # Chỉ mở cho chính máy này. Muốn máy khác trong mạng LAN vào được thì bỏ "127.0.0.1:".
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/dang-nhap').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
 
 volumes:
   pgdata:

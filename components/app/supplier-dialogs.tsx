@@ -20,11 +20,13 @@ import {
   createPayment,
   deleteSupplier,
   orderPayable,
+  ordersOfParty,
+  PARTY_LABEL,
   saveSupplier,
   supplierSummary,
 } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
-import type { Payer, Receipt, Supplier } from "@/lib/types";
+import type { PartyKind, Payer, Receipt, Supplier } from "@/lib/types";
 import {
   Confirm,
   DetailDialog,
@@ -39,7 +41,12 @@ import {
 } from "./bits";
 import { useCanEdit } from "./access";
 
-type FormProps = { supplier?: Supplier; onSaved?: (id: number) => void };
+type FormProps = {
+  supplier?: Supplier;
+  /** Loại khi thêm mới: nhà cung cấp vải (mặc định) hay đơn vị vận chuyển. Sửa thì theo loại của `supplier`. */
+  kind?: PartyKind;
+  onSaved?: (id: number) => void;
+};
 
 export function SupplierFormDialog({
   open,
@@ -55,7 +62,14 @@ export function SupplierFormDialog({
   );
 }
 
-function SupplierForm({ supplier, onSaved, close }: FormProps & { close: () => void }) {
+function SupplierForm({
+  supplier,
+  kind: wanted = "fabric",
+  onSaved,
+  close,
+}: FormProps & { close: () => void }) {
+  const kind = supplier?.kind ?? wanted;
+  const label = PARTY_LABEL[kind].one;
   const [form, setForm] = useState({
     name: supplier?.name ?? "",
     phone: supplier?.phone ?? "",
@@ -66,17 +80,17 @@ function SupplierForm({ supplier, onSaved, close }: FormProps & { close: () => v
       className="contents"
       onSubmit={(e) => {
         e.preventDefault();
-        const saved = attempt((d) => saveSupplier(d, supplier?.id ?? null, form));
+        const saved = attempt((d) => saveSupplier(d, supplier?.id ?? null, { ...form, kind }));
         if (!saved) return;
-        toast(supplier ? "Đã lưu thông tin nhà cung cấp." : `Đã thêm ${saved.name}.`);
+        toast(supplier ? `Đã lưu thông tin ${label}.` : `Đã thêm ${saved.name}.`);
         close();
         onSaved?.(saved.id);
       }}
     >
       <DialogHeader>
-        <DialogTitle>{supplier ? "Sửa nhà cung cấp" : "Thêm nhà cung cấp"}</DialogTitle>
+        <DialogTitle>{supplier ? `Sửa ${label}` : `Thêm ${label}`}</DialogTitle>
       </DialogHeader>
-      <Field label="Tên nhà cung cấp">
+      <Field label={`Tên ${label}`}>
         {(id) => (
           <TextInput
             id={id}
@@ -105,7 +119,7 @@ function SupplierForm({ supplier, onSaved, close }: FormProps & { close: () => v
       </Field>
       <DialogFooter>
         <Button type="submit" size="lg">
-          {supplier ? "Lưu thay đổi" : "Thêm nhà cung cấp"}
+          {supplier ? "Lưu thay đổi" : `Thêm ${label}`}
         </Button>
       </DialogFooter>
     </form>
@@ -134,18 +148,64 @@ export function PaymentDialog({
 
 function PaymentForm({ supplier, orderId, close }: PaymentProps & { close: () => void }) {
   const data = useData();
-  const orders = data.orders.filter((o) => o.supplierId === supplier.id).toReversed();
+  // Trả cước cho đơn vị vận chuyển: tiền luôn do xưởng bỏ ra, không hỏi "tiền do ai".
+  const shipping = supplier.kind === "shipping";
+  const orders = ordersOfParty(data, supplier).toReversed();
   const { balance } = supplierSummary(data, supplier);
   const first = orders.find((o) => o.id === orderId);
   const [order, setOrder] = useState(first?.id ?? 0);
   const [amount, setAmount] = useState(0);
   const [day, setDay] = useState(today);
-  const [source, setSource] = useState<Payer>(first?.payer ?? "shop");
+  const [source, setSource] = useState<Payer>(shipping ? "shop" : (first?.payer ?? "shop"));
   const [method, setMethod] = useState<Receipt["method"]>("bank");
   const [note, setNote] = useState("");
   const picked = orders.find((o) => o.id === order);
+  const pickedDue = picked ? orderPayable(data, picked, supplier.kind) : null;
   // Trả cho một đơn thì gợi ý phần còn thiếu của đơn đó, không thì gợi ý cả số nợ.
-  const due = picked ? (orderPayable(data, picked).left ?? 0) : balance;
+  const due = pickedDue ? (pickedDue.left ?? 0) : balance;
+
+  const sourceField = (
+    <Field label="Tiền do">
+      {(id) => (
+        <Picker
+          id={id}
+          value={source}
+          onChange={setSource}
+          options={(["shop", "customer"] as const).map((p) => ({
+            value: p,
+            label: PAYER_LABEL[p],
+          }))}
+        />
+      )}
+    </Field>
+  );
+  const methodField = (
+    <Field label="Hình thức">
+      {(id) => (
+        <Picker
+          id={id}
+          value={method}
+          onChange={setMethod}
+          options={(["bank", "cash"] as const).map((m) => ({
+            value: m,
+            label: METHOD_LABEL[m],
+          }))}
+        />
+      )}
+    </Field>
+  );
+  const dayField = (
+    <Field label="Ngày trả">
+      {(id) => (
+        <TextInput id={id} type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+      )}
+    </Field>
+  );
+  const noteField = (
+    <Field label="Ghi chú">
+      {(id) => <TextInput id={id} value={note} onChange={(e) => setNote(e.target.value)} />}
+    </Field>
+  );
 
   return (
     <form
@@ -169,7 +229,9 @@ function PaymentForm({ supplier, orderId, close }: PaymentProps & { close: () =>
       }}
     >
       <DialogHeader>
-        <DialogTitle>Trả tiền {supplier.name}</DialogTitle>
+        <DialogTitle>
+          {shipping ? "Trả cước" : "Trả tiền"} {supplier.name}
+        </DialogTitle>
         <DialogDescription>
           {balance < 0 ? `Đang trả trước ${money(-balance)}` : `Đang nợ ${money(balance)}`}
         </DialogDescription>
@@ -183,7 +245,7 @@ function PaymentForm({ supplier, orderId, close }: PaymentProps & { close: () =>
               onChange={(next) => {
                 setOrder(next);
                 const o = orders.find((x) => x.id === next);
-                if (o) setSource(o.payer);
+                if (o && !shipping) setSource(o.payer);
               }}
               options={[
                 { value: 0, label: "Không theo đơn nào" },
@@ -196,8 +258,8 @@ function PaymentForm({ supplier, orderId, close }: PaymentProps & { close: () =>
       <Field
         label="Số tiền trả (đ)"
         hint={
-          picked && orderPayable(data, picked).cost === null
-            ? "Đơn này chưa đủ số ký thực về để tính tiền vải."
+          pickedDue?.cost === null
+            ? `Đơn này chưa đủ số ký thực về để tính ${PARTY_LABEL[supplier.kind].owed}.`
             : amount > 0 && `Sau khi trả còn nợ ${money(balance - amount)}`
         }
       >
@@ -217,44 +279,26 @@ function PaymentForm({ supplier, orderId, close }: PaymentProps & { close: () =>
           </div>
         )}
       </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Tiền do">
-          {(id) => (
-            <Picker
-              id={id}
-              value={source}
-              onChange={setSource}
-              options={(["shop", "customer"] as const).map((p) => ({
-                value: p,
-                label: PAYER_LABEL[p],
-              }))}
-            />
-          )}
-        </Field>
-        <Field label="Hình thức">
-          {(id) => (
-            <Picker
-              id={id}
-              value={method}
-              onChange={setMethod}
-              options={(["bank", "cash"] as const).map((m) => ({
-                value: m,
-                label: METHOD_LABEL[m],
-              }))}
-            />
-          )}
-        </Field>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Ngày trả">
-          {(id) => (
-            <TextInput id={id} type="date" value={day} onChange={(e) => setDay(e.target.value)} />
-          )}
-        </Field>
-        <Field label="Ghi chú">
-          {(id) => <TextInput id={id} value={note} onChange={(e) => setNote(e.target.value)} />}
-        </Field>
-      </div>
+      {shipping ? (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            {methodField}
+            {dayField}
+          </div>
+          {noteField}
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            {sourceField}
+            {methodField}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {dayField}
+            {noteField}
+          </div>
+        </>
+      )}
       <DialogFooter>
         <Button type="submit" size="lg">
           Lưu lần trả
@@ -284,7 +328,9 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
     data,
     supplier,
   );
-  const drafts = data.orders.filter((o) => o.supplierId === supplier.id && o.stage === "new");
+  const shipping = supplier.kind === "shipping";
+  const label = PARTY_LABEL[supplier.kind];
+  const drafts = ordersOfParty(data, supplier).filter((o) => o.stage === "new");
   const bind = (name: Modal) => ({
     open: modal === name,
     onOpenChange: (open: boolean) => setModal(open ? name : null),
@@ -306,25 +352,33 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
         </div>
         {can("suppliers") && (
           <Button size="lg" className={goldButton} onClick={() => setModal("pay")}>
-            Trả tiền
+            {shipping ? "Trả cước" : "Trả tiền"}
           </Button>
         )}
       </div>
 
       <div className="min-h-0 overflow-y-auto">
         <Figures
-          className="mx-4 mt-4"
-          items={[
-            { label: "Tiền vải đã đặt", value: money(bought), note: `${orders} đơn` },
-            { label: "Đã trả", value: money(paid) },
-            { label: "Xưởng ứng trước", value: money(advanced) },
-            { label: "Khách thanh toán", value: money(paid - advanced) },
-          ]}
+          className={cn("mx-4 mt-4", shipping && "sm:grid-cols-2")}
+          items={
+            shipping
+              ? [
+                  { label: "Cước đã ghi", value: money(bought), note: `${orders} đơn` },
+                  { label: "Đã trả", value: money(paid) },
+                ]
+              : [
+                  { label: "Tiền vải đã đặt", value: money(bought), note: `${orders} đơn` },
+                  { label: "Đã trả", value: money(paid) },
+                  { label: "Xưởng ứng trước", value: money(advanced) },
+                  { label: "Khách thanh toán", value: money(paid - advanced) },
+                ]
+          }
         />
         {(pending > 0 || drafts.length > 0) && (
           <p className="px-4 pt-3 text-muted-foreground">
             {[
-              pending > 0 && `${pending} đơn chờ số ký thực về nên chưa tính được tiền vải`,
+              pending > 0 &&
+                `${pending} đơn chờ số ký thực về nên chưa tính được ${label.owed}`,
               drafts.length > 0 &&
                 `${drafts.length} đơn còn ở cột Lên đơn, chưa báo nhà cung cấp nên chưa tính nợ`,
             ]
@@ -345,14 +399,18 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
           </TabsList>
           <TabsContent value="ledger">
             {entries.length === 0 ? (
-              <Empty>Chưa có đơn nào đặt ở nhà cung cấp này.</Empty>
+              <Empty>
+                {shipping
+                  ? "Chưa có đơn nào ghi cước cho đơn vị vận chuyển này. Chọn đơn vị và ghi cước ở hộp Chốt giá nhập của đơn."
+                  : "Chưa có đơn nào đặt ở nhà cung cấp này."}
+              </Empty>
             ) : (
               <ul className="divide-y">
                 {entries.toReversed().map((e) => (
                   <li key={e.id} className="flex items-center justify-between gap-4 px-2 py-3">
                     <span className="min-w-0">
                       <span className="font-medium">
-                        {e.kind === "order" ? "Đặt hàng" : "Trả tiền"}
+                        {e.kind === "order" ? label.entry : shipping ? "Trả cước" : "Trả tiền"}
                       </span>
                       <span className="block text-muted-foreground">
                         {e.no}, {date(e.date)}
@@ -394,7 +452,7 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
               )}
               {can("suppliers") && entries.length === 0 && drafts.length === 0 && (
                 <Button variant="destructive" size="lg" onClick={() => setModal("delete")}>
-                  Xoá nhà cung cấp
+                  Xoá {label.one}
                 </Button>
               )}
             </div>
@@ -407,7 +465,7 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
       <Confirm
         {...bind("delete")}
         title={`Xoá ${supplier.name}?`}
-        body="Thông tin liên hệ của nhà cung cấp sẽ mất và không lấy lại được."
+        body={`Thông tin liên hệ của ${label.one} sẽ mất và không lấy lại được.`}
         action="Xoá"
         onConfirm={() => {
           const ok = attempt((d) => {
@@ -415,7 +473,7 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
             return true;
           });
           if (!ok) return;
-          toast("Đã xoá nhà cung cấp.");
+          toast(`Đã xoá ${label.one}.`);
           onClose();
         }}
       />

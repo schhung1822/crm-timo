@@ -16,8 +16,10 @@ import {
   nextStage,
   orderLineText,
   orderReady,
+  splitSource,
   STAGES,
 } from "@/lib/orders";
+import { orderBranchName } from "@/lib/places";
 import { COST_PENDING_LABEL, costPending } from "@/lib/profit";
 import { useOrderStaff } from "@/lib/staff";
 import { useData } from "@/lib/store";
@@ -192,6 +194,9 @@ function Card({
 }) {
   const next = nextStage(o.stage);
   const shown = o.lines.slice(0, 3);
+  const data = useData();
+  const branch = orderBranchName(data, o);
+  const source = splitSource(data, o);
   return (
     <article
       onPointerDown={onPointerDown}
@@ -242,6 +247,8 @@ function Card({
               {cost}
             </span>
           )}
+          {source && <span className="truncate text-muted-foreground">Tách từ {source.no}</span>}
+          {branch && <span className="truncate text-muted-foreground">Chi nhánh: {branch}</span>}
           {staff && <span className="truncate text-muted-foreground">Phụ trách: {staff}</span>}
           <span className="text-muted-foreground">
             {o.deposit > 0 ? `Cọc ${money(o.deposit)}` : "Không cọc"}

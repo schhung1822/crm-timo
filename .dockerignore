@@ -1,0 +1,18 @@
+# Không đưa vào ảnh Docker: thư viện và bản build của máy ngoài, git, và nhất là .env (khoá bí mật).
+node_modules
+.next
+out
+build
+coverage
+.git
+.gitignore
+.vscode
+.claude
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+Dockerfile
+.dockerignore
+docker-compose*.yml

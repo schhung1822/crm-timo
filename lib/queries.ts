@@ -1,4 +1,5 @@
 import { kg as kgText, sumKg, today } from "./format";
+import { inWarehouse } from "./places";
 import type { Customer, Data, Product, Receipt, Return, Roll, Slip, SlipLine } from "./types";
 
 export type Level = "ok" | "low" | "out";
@@ -23,8 +24,9 @@ export type ProductStock = {
 export const levelOf = (d: Data, rolls: number): Level =>
   rolls === 0 ? "out" : rolls <= d.settings.lowRolls ? "low" : "ok";
 
-export function stockOf(d: Data, product: Product): ProductStock {
-  const mine = d.rolls.filter((r) => r.productId === product.id);
+/** Tồn của một mã hàng. `warehouseId` khác null thì chỉ tính cây của kho đó (cây đã xuất: tính theo kho đã xuất). */
+export function stockOf(d: Data, product: Product, warehouseId: number | null = null): ProductStock {
+  const mine = d.rolls.filter((r) => r.productId === product.id && inWarehouse(d, r, warehouseId));
   const inStock = mine.filter((r) => r.slipId === null);
   const colors = product.colors.map((c) => {
     const rolls = inStock.filter((r) => r.color === c.name);

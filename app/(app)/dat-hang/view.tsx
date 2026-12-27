@@ -34,6 +34,7 @@ import {
   stageLabel,
 } from "@/lib/orders";
 import { deletePhotos } from "@/lib/photos";
+import { branchIdOf, branchName, manyBranches, orderBranch } from "@/lib/places";
 import { staffName, useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { useReadOnly } from "@/components/app/access";
@@ -55,6 +56,8 @@ export function OrdersView() {
   const [paletteId, setPaletteId] = useState(0);
   // -1 = mọi người, 0 = chưa giao cho ai, còn lại là mã tài khoản
   const [staffFilter, setStaffFilter] = useState(-1);
+  // 0 = mọi chi nhánh
+  const [branchFilter, setBranchFilter] = useState(0);
   // Điện thoại: các ô lọc ẩn sau nút "Lọc" cho đỡ chiếm chỗ.
   const [showFilters, setShowFilters] = useState(false);
   const me = useSessionUser();
@@ -132,9 +135,13 @@ export function OrdersView() {
     ]),
   ];
   const activeStaff = staffFilter > 0 && !staffIds.includes(staffFilter) ? -1 : staffFilter;
+  // Chi nhánh đang lọc có thể vừa bị xoá; chỉ có một chi nhánh thì không lọc.
+  const byBranch = manyBranches(data);
+  const activeBranch = byBranch && branchIdOf(data, branchFilter) === branchFilter ? branchFilter : 0;
   const orders = data.orders.filter(
     (o) =>
       (!activeLabel || o.labels.includes(activeLabel)) &&
+      (!activeBranch || orderBranch(data, o) === activeBranch) &&
       (activeStaff === -1 || (o.staffId ?? 0) === activeStaff) &&
       (!wantedColor || o.lines.some((l) => fold(l.color) === fold(wantedColor.name))) &&
       matches(
@@ -144,12 +151,15 @@ export function OrdersView() {
         date(o.date),
         o.note,
         ...(ownOnly ? [] : [staffName(staff, o.staffId)]),
+        ...(byBranch ? [branchName(data, o.branchId)] : []),
         ...o.lines.flatMap((l) => [l.product, l.color]),
       ),
   );
 
-  const hasFilters = data.palette.length > 0 || data.labels.length > 0 || !ownOnly;
-  const filtering = [!!wantedColor, !!activeLabel, activeStaff !== -1].filter(Boolean).length;
+  const hasFilters = data.palette.length > 0 || data.labels.length > 0 || !ownOnly || byBranch;
+  const filtering = [!!wantedColor, !!activeLabel, activeStaff !== -1, !!activeBranch].filter(
+    Boolean,
+  ).length;
 
   // Bấm, chọn hay kéo thả đều phải xác nhận, để lỡ tay thì đơn không đổi trạng thái.
   const askMove = (id: number, to: Stage) => {
@@ -303,6 +313,18 @@ export function OrdersView() {
           id="order-filters"
           className={cn("flex w-full gap-2 md:contents", !showFilters && "max-md:hidden")}
         >
+        {byBranch && (
+          <Picker
+            label="Lọc theo chi nhánh"
+            value={activeBranch}
+            onChange={setBranchFilter}
+            options={[
+              { value: 0, label: "Mọi chi nhánh" },
+              ...data.branches.map((b) => ({ value: b.id, label: b.name })),
+            ]}
+            className="min-w-0 flex-1 md:w-44 md:flex-none"
+          />
+        )}
         {data.palette.length > 0 && (
           <Picker
             label="Lọc theo màu"
@@ -378,6 +400,7 @@ export function OrdersView() {
               setTarget({ copy: detail });
             }}
             onReceive={() => setReceiving({ order: detail, move: false })}
+            onOpen={setOpenId}
             onClose={closeDetail}
           />
         )}

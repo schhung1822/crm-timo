@@ -141,18 +141,23 @@ function Draft({ file }: { file: File }) {
   return <img ref={img} alt="Ảnh vừa chọn" className="size-full rounded-lg border object-cover" />;
 }
 
-/** Ảnh đã lưu, bấm để xem lớn. Có `onAdd` thì thêm được ảnh, có `onRemove` thì xoá được. */
+/**
+ * Ảnh đã lưu, bấm để xem lớn. Có `onAdd` thì thêm được ảnh, có `onRemove` thì xoá được. `onPicked` nhận các
+ * tệp người dùng vừa chọn, ngay lúc bắt đầu lưu (ví dụ để AI đọc ảnh song song với việc lưu).
+ */
 export function PhotoGallery({
   title,
   photos,
   onAdd,
   onRemove,
+  onPicked,
   className,
 }: {
   title: string;
   photos: string[];
   onAdd?: (d: Data, ids: string[]) => void;
   onRemove?: (d: Data, id: string) => void;
+  onPicked?: (files: File[]) => void;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -190,6 +195,7 @@ export function PhotoGallery({
             busy={busy}
             onFiles={async (files) => {
               setBusy(true);
+              onPicked?.(files);
               await addPhotos(files, onAdd);
               setBusy(false);
             }}

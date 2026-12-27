@@ -9,6 +9,7 @@ import { useCanEdit } from "@/components/app/access";
 import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
 import { ColorLabel, ColorPicker } from "@/components/app/color-picker";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
+import { useWarehouseChoice, WarehousePicker } from "@/components/app/places";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { importRolls } from "@/lib/actions";
 import { date, kg, sumKg, today } from "@/lib/format";
 import { findColor } from "@/lib/colors";
+import { manyWarehouses, warehouseName } from "@/lib/places";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 
@@ -52,6 +54,9 @@ export function ImportView() {
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<Line[]>(() => [newLine()]);
+  // Kho nhận hàng: nhớ theo máy, vì máy đặt ở kho nào thì hầu như chỉ nhập kho đó.
+  const [warehouseId, setWarehouseId] = useWarehouseChoice();
+  const byWarehouse = manyWarehouses(data);
   const canEditColors = useCanEdit()("colors");
   const [editing, setEditing] = useState<(ColorEditTarget & { line: number }) | null>(null);
 
@@ -84,6 +89,7 @@ export function ImportView() {
         product: mode === "old" ? { id: productId ?? -1 } : { code },
         date: day,
         note,
+        warehouseId,
         lines: lines.map((l) => ({
           color: l.color,
           hex: l.hex,
@@ -94,7 +100,8 @@ export function ImportView() {
       });
     });
     if (!doc) return;
-    toast(`Đã nhập ${doc.rolls} cây, ${kg(doc.kg)} (${doc.no}).`);
+    const into = byWarehouse ? ` vào ${warehouseName(data, doc.warehouseId)}` : "";
+    toast(`Đã nhập ${doc.rolls} cây, ${kg(doc.kg)}${into} (${doc.no}).`);
     setLines([newLine()]);
     setNote("");
     setCode("");
@@ -111,7 +118,22 @@ export function ImportView() {
         <form className="flex min-w-0 flex-col gap-4" onSubmit={save}>
           <fieldset disabled={readOnly} className="contents">
             <Card>
-              <CardContent>
+              <CardContent className="flex flex-col gap-4">
+                {byWarehouse && (
+                  <Field
+                    label="Nhập vào kho"
+                    hint="Các cây của lần nhập này nằm ở kho đã chọn. Máy này nhớ kho chọn lần trước."
+                  >
+                    {(id) => (
+                      <WarehousePicker
+                        id={id}
+                        value={warehouseId}
+                        onChange={(next) => next !== null && setWarehouseId(next)}
+                        className="sm:max-w-xs"
+                      />
+                    )}
+                  </Field>
+                )}
                 <Tabs value={mode} onValueChange={(v) => setMode(v as typeof mode)}>
                   <TabsList className="mb-2 group-data-horizontal/tabs:h-10">
                     <TabsTrigger value="old" className="px-4">
@@ -265,6 +287,7 @@ export function ImportView() {
               </Button>
               <p className="text-sm text-muted-foreground">
                 {kgs.length} cây, {kg(sumKg(kgs))}
+                {byWarehouse && `, vào ${warehouseName(data, warehouseId)}`}
               </p>
             </div>
           </fieldset>
@@ -288,6 +311,7 @@ export function ImportView() {
                         <span className="font-medium">{productName(i.productId)}</span>
                         <span className="block text-muted-foreground">
                           {i.no}, {date(i.date)}
+                          {byWarehouse && `, ${warehouseName(data, i.warehouseId)}`}
                         </span>
                         {i.note && <span className="block text-muted-foreground">{i.note}</span>}
                       </span>

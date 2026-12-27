@@ -9,6 +9,7 @@ import { Field, goldButton, Swatch, TextInput, useLast } from "@/components/app/
 import { ColorLabel, ColorPicker } from "@/components/app/color-picker";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
 import { addPhotos, PhotoDrafts } from "@/components/app/photo-gallery";
+import { WarehousePicker } from "@/components/app/places";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,6 +24,7 @@ import {
   arrivalGap,
   findProduct,
   gapText,
+  orderWarehouse,
   qtyNum,
   receivedByLine,
   receiveOrder,
@@ -30,6 +32,7 @@ import {
   UNIT_LABEL,
 } from "@/lib/orders";
 import { findColor } from "@/lib/colors";
+import { manyWarehouses, warehouseName } from "@/lib/places";
 import { knownColors } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
@@ -78,6 +81,9 @@ function ReceiveForm({
   const known = knownColors(data);
   const hexOf = (name: string) => [...known].find(([n]) => fold(n) === fold(name.trim()))?.[1];
   const [day, setDay] = useState(today);
+  // Kho nhận: kho đang giữ hàng của đơn từ lần về trước, chưa có thì kho của chi nhánh nhận đơn.
+  const [warehouseId, setWarehouseId] = useState(() => orderWarehouse(data, order));
+  const byWarehouse = manyWarehouses(data);
   const [proof, setProof] = useState<File[]>([]);
   // Nhập kho xong thì ở lại hộp này để lên bill; null = còn đang nhập.
   const [stocked, setStocked] = useState<{ rolls: number; kg: number } | null>(null);
@@ -111,6 +117,7 @@ function ReceiveForm({
         throw new Error("Còn số ký chưa đọc được, hãy sửa hoặc xoá đi.");
       return receiveOrder(d, order.id, {
         date: day,
+        warehouseId,
         move,
         lines: lines.map(({ weights, ...l }) => ({
           ...l,
@@ -124,7 +131,8 @@ function ReceiveForm({
       void addPhotos(proof, (d, ids) => addProof(d, order.id, "arrived", ids));
     if (canBill) return setStocked({ rolls: done.rolls, kg: done.kg });
     const moved = move ? ` Đơn chuyển sang ${stageLabel("arrived")}.` : "";
-    toast(`Đã nhập kho ${done.rolls} cây, ${kg(done.kg)} cho ${order.no}.${moved}`);
+    const into = byWarehouse ? ` vào ${warehouseName(data, warehouseId)}` : "";
+    toast(`Đã nhập kho ${done.rolls} cây, ${kg(done.kg)}${into} cho ${order.no}.${moved}`);
     close();
   };
 
@@ -159,6 +167,7 @@ function ReceiveForm({
             <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
             <span>
               Đã nhập kho {stocked.rolls} cây, {kg(stocked.kg)}
+              {byWarehouse && ` vào ${warehouseName(data, warehouseId)}`}
               {move && `, đơn chuyển sang ${stageLabel("arrived")}`}. Hàng đang giữ riêng cho đơn
               này.
             </span>
@@ -261,6 +270,17 @@ function ReceiveForm({
       <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 border-t bg-muted/50 p-4">
         {!stocked && (
           <>
+            {byWarehouse && (
+              <Field label="Nhập vào kho" className="w-full sm:w-52">
+                {(id) => (
+                  <WarehousePicker
+                    id={id}
+                    value={warehouseId}
+                    onChange={(next) => next !== null && setWarehouseId(next)}
+                  />
+                )}
+              </Field>
+            )}
             <Field label="Ngày về" className="w-40">
               {(id) => (
                 <TextInput

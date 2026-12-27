@@ -1,4 +1,12 @@
-import { awaitingPayment, billed, findProduct, heldRolls, orderFx, orderReady } from "./orders";
+import {
+  awaitingPayment,
+  billed,
+  findProduct,
+  heldRolls,
+  lineShipVnd,
+  orderFx,
+  orderReady,
+} from "./orders";
 import type { Data, Order, OrderLine } from "./types";
 
 /**
@@ -11,7 +19,8 @@ export function costPending(d: Data, o: Order): "cost" | "fx" | null {
   // Đơn lấy hàng trong kho đã xuất xong, chỉ còn chờ khách trả tiền.
   if (o.supplierId === null && awaitingPayment(d, o)) return null;
   if (o.supplierId === null || o.lines.some((l) => l.cost <= 0)) return "cost";
-  if (o.stage === "arrived" && !o.fxFinal && o.lines.some((l) => l.costCny > 0)) return "fx";
+  if (o.stage === "arrived" && !o.fxFinal && o.lines.some((l) => l.costCny > 0 || l.shipCny > 0))
+    return "fx";
   return null;
 }
 
@@ -38,24 +47,27 @@ export type Economics = {
   revenue: number | null;
   /** Giá vốn tiền vải; null khi còn dòng chưa có giá nhập hoặc chưa tính được số lượng */
   cost: number | null;
-  /** Chi phí khác (vận chuyển, thuế…) */
+  /** Cước vận chuyển của các dòng đã tính được số lượng: cước tệ × tỷ giá của đơn */
+  shipping: number;
+  /** Chi phí khác (thuế, phí chuyển tiền…) */
   other: number;
   profit: number | null;
   /** Lãi trên doanh thu, 0 đến 1 */
   margin: number | null;
   /** Có dòng dùng số ký ước tính vì hàng chưa về để cân */
   estimated: boolean;
-  /** Giá nhập tệ đang tính theo tỷ giá chưa chốt theo số thực trả */
+  /** Giá nhập hoặc cước tệ đang tính theo tỷ giá chưa chốt theo số thực trả */
   provisional: boolean;
   /** Lý do chưa tính được lãi */
   missing: "price" | "cost" | "qty" | null;
 };
 
-/** Doanh thu, giá vốn và lãi tạm tính của một đơn. */
+/** Doanh thu, giá vốn, cước vận chuyển và lãi tạm tính của một đơn. */
 export function orderEconomics(d: Data, o: Order): Economics {
   let estimated = false;
   let revenue: number | null = 0;
   let cost: number | null = 0;
+  let shipping = 0;
   let missing: Economics["missing"] = null;
   for (const l of o.lines) {
     let amount = billed(l);
@@ -83,17 +95,20 @@ export function orderEconomics(d: Data, o: Order): Economics {
         missing ??= "cost";
       }
     }
+    shipping += Math.round(amount * lineShipVnd(d, o, l));
   }
   if (!o.lines.length) revenue = cost = null;
-  const profit = revenue !== null && cost !== null ? revenue - cost - o.otherCost : null;
+  const profit =
+    revenue !== null && cost !== null ? revenue - cost - shipping - o.otherCost : null;
   return {
     revenue,
     cost,
+    shipping,
     other: o.otherCost,
     profit,
     margin: profit !== null && revenue ? profit / revenue : null,
     estimated,
-    provisional: o.lines.some((l) => l.costCny > 0) && !o.fxFinal,
+    provisional: o.lines.some((l) => l.costCny > 0 || l.shipCny > 0) && !o.fxFinal,
     missing: profit === null ? (missing ?? "qty") : null,
   };
 }
@@ -112,6 +127,7 @@ export function monthEconomics(d: Data, ym: string) {
     counted,
     revenue,
     cost: sum((e) => e.cost),
+    shipping: sum((e) => e.shipping),
     other: sum((e) => e.other),
     profit,
     margin: revenue ? profit / revenue : null,

@@ -1,4 +1,8 @@
-export type Color = { name: string; hex: string };
+/**
+ * Một màu trong bảng màu của một mã vải. `code` là mã màu riêng của vải đó, thường là số in trên thẻ màu của
+ * nhà cung cấp (vd. "05"); chưa ghi thì rỗng, null hoặc không có. Trong một mã vải, mã này không trùng nhau.
+ */
+export type Color = { name: string; hex: string; code?: string | null };
 
 /**
  * Màu trong danh sách dùng chung. Mọi nơi chọn màu (lên đơn, nhập kho, nhận hàng) chỉ được chọn từ đây
@@ -58,6 +62,17 @@ export type Product = {
   photos: string[];
 };
 
+/** Chi nhánh bán hàng (Hà Nội, Sài Gòn...). Mỗi đơn đặt hàng thuộc một chi nhánh. */
+export type Branch = { id: number; name: string };
+
+/** Một kho chứa vải. Nhập kho, xuất kho và tồn kho đều tính riêng theo từng kho. */
+export type Warehouse = {
+  id: number;
+  name: string;
+  /** Chi nhánh quản lý kho này; null = kho dùng chung, không gắn chi nhánh nào */
+  branchId: number | null;
+};
+
 /** Một cây vải. `slipId = null` nghĩa là cây còn trong kho. */
 export type Roll = {
   id: number;
@@ -71,6 +86,11 @@ export type Roll = {
   orderId: number | null;
   /** Giá nhập mỗi ký; 0 = chưa biết */
   cost: number;
+  /**
+   * Kho đang chứa cây này; cây đã xuất thì là kho đã xuất nó đi (khách trả lại thì về đúng kho đó).
+   * null = chưa ghi kho, tính là của kho đầu danh sách (xem `rollWarehouse` trong lib/places.ts).
+   */
+  warehouseId: number | null;
 };
 
 export type Customer = {
@@ -102,6 +122,8 @@ export type Slip = {
   total: number;
   /** Đơn đặt hàng mà phiếu này giao, nếu có */
   orderId: number | null;
+  /** Kho xuất hàng của phiếu: mọi cây lấy trong kho của phiếu đều ở kho này. null = chưa ghi kho */
+  warehouseId: number | null;
 };
 
 export type Receipt = {
@@ -116,15 +138,23 @@ export type Receipt = {
   orderId: number | null;
 };
 
-export type Supplier = { id: number; name: string; phone: string; note: string };
+/**
+ * Loại bên mà xưởng phải trả tiền: "fabric" là nhà cung cấp vải, "shipping" là đơn vị vận chuyển hàng về.
+ * Hai loại nằm chung một danh sách (`Data.suppliers`) và dùng chung phiếu chi (`Payment`), nhưng công nợ
+ * theo dõi riêng: tiền vải theo `Order.supplierId`, cước vận chuyển theo `Order.carrierId`.
+ */
+export type PartyKind = "fabric" | "shipping";
+
+export type Supplier = { id: number; name: string; phone: string; note: string; kind: PartyKind };
 
 /** Ai bỏ tiền trả nhà cung cấp */
 export type Payer = "shop" | "customer";
 
-/** Một lần trả tiền vải cho nhà cung cấp. */
+/** Một lần trả tiền cho nhà cung cấp vải (tiền vải) hoặc cho đơn vị vận chuyển (cước). */
 export type Payment = {
   id: number;
   no: string;
+  /** Bên nhận tiền: nhà cung cấp vải hoặc đơn vị vận chuyển */
   supplierId: number;
   orderId: number | null;
   date: string;
@@ -164,6 +194,8 @@ export type Import = {
   rolls: number;
   kg: number;
   note: string;
+  /** Kho nhận lô hàng này; null = chưa ghi kho */
+  warehouseId: number | null;
 };
 
 /** Các chặng của một đơn đặt hàng, xếp theo thứ tự trên bảng. */
@@ -180,6 +212,11 @@ export type OrderLine = {
   cost: number;
   /** Giá nhập bằng tệ (¥) cho mỗi ký hoặc mét; 0 = chưa ghi bằng tệ */
   costCny: number;
+  /**
+   * Cước vận chuyển bằng tệ (¥) cho mỗi ký hoặc mét, cùng đơn vị với giá nhập; 0 = chưa ghi. Cước ghi theo
+   * mã vải: các dòng cùng mã (khác màu) của một đơn mang cùng một giá cước. Quy ra đồng theo tỷ giá của đơn.
+   */
+  shipCny: number;
   /** Đơn giá tính theo ký hay theo mét */
   per: "kg" | "m";
   /** Số ký hoặc mét thực về, cần khi đặt theo cây mà tính tiền theo ký/mét. 0 = chưa có */
@@ -203,7 +240,9 @@ export type Order = {
   fxRate: number;
   /** Tỷ giá là số thực trả cho nhà cung cấp, không còn là tạm tính */
   fxFinal: boolean;
-  /** Chi phí khác của đơn bằng đồng (vận chuyển, thuế…), tính vào giá vốn nhưng không nợ nhà cung cấp */
+  /** Đơn vị vận chuyển chở hàng của đơn (một `Supplier` loại "shipping"); null = chưa chọn, đơn không có cước */
+  carrierId: number | null;
+  /** Chi phí khác của đơn bằng đồng (thuế, phí chuyển tiền…), tính vào giá vốn nhưng không ghi nợ cho bên nào */
   otherCost: number;
   /** Tiền cọc; luôn có một phiếu thu cùng số tiền trong công nợ của khách */
   deposit: number;
@@ -213,6 +252,13 @@ export type Order = {
   photos: string[];
   /** Tài khoản phụ trách đơn (mặc định là người lên đơn); null = chưa giao cho ai */
   staffId: number | null;
+  /** Chi nhánh nhận đơn; null = chưa ghi, tính là của chi nhánh đầu danh sách (xem `orderBranch`) */
+  branchId: number | null;
+  /**
+   * Đơn gốc mà đơn này được tách ra (xem `splitOrder` trong lib/orders.ts): hàng về trước tách thành đơn riêng để
+   * khách thanh toán trước. null = đơn thường, hoặc chính là đơn gốc.
+   */
+  splitFrom: number | null;
   /** Nhật ký: mỗi mục là một lần đổi trạng thái, một ghi chú, hoặc ảnh xác minh của một chặng */
   log: {
     at: string;
@@ -314,6 +360,11 @@ export type Data = {
   labels: Label[];
   /** Danh sách màu dùng chung */
   palette: PaletteColor[];
+  /** Nhà cung cấp vải và đơn vị vận chuyển, phân biệt bằng `kind` */
   suppliers: Supplier[];
   payments: Payment[];
+  /** Các chi nhánh bán hàng, quản lý ở Cài đặt */
+  branches: Branch[];
+  /** Các kho chứa vải, quản lý ở Cài đặt */
+  warehouses: Warehouse[];
 };

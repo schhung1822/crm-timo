@@ -9,6 +9,7 @@ import {
   findProduct,
   moveOrder,
   orderCost,
+  orderShipping,
   receiveOrder,
   slipDraftOf,
   STAGES,
@@ -19,7 +20,7 @@ import type { Data, Order, OrderLine, Payer, SlipLine, Stage } from "./types";
 export const emptyData = (): Data => ({
   version: 1,
   sample: false,
-  seq: { id: 3, slip: 0, receipt: 0, ret: 0, import: 0, order: 0, payment: 0 },
+  seq: { id: 8, slip: 0, receipt: 0, ret: 0, import: 0, order: 0, payment: 0 },
   settings: {
     shopName: "Kho vải của tôi",
     phone: "",
@@ -54,6 +55,16 @@ export const emptyData = (): Data => ({
     { id: 1, name: "Đã báo đơn", hex: "#1d5bbf" },
     { id: 2, name: "Cắt mẫu", hex: "#7c3fa6" },
     { id: 3, name: "Gấp", hex: "#b42318" },
+  ],
+  // Chi nhánh và kho khai báo sẵn; đổi tên, thêm bớt ở Cài đặt.
+  branches: [
+    { id: 4, name: "Hà Nội" },
+    { id: 5, name: "Sài Gòn" },
+  ],
+  warehouses: [
+    { id: 6, name: "Kho 1", branchId: null },
+    { id: 7, name: "Kho 2", branchId: null },
+    { id: 8, name: "Kho 3", branchId: null },
   ],
 });
 
@@ -95,7 +106,20 @@ function addSampleFabrics(d: Data) {
   const author = "Quản trị viên";
   for (const [code, fabric, width, price, per, days, colors] of ON_ORDER) {
     if (d.products.some((p) => p.code === code)) continue;
-    const p = saveFabric(d, null, { ...blankFabric(), code, fabric, width, price, per, colors }, author);
+    const p = saveFabric(
+      d,
+      null,
+      {
+        ...blankFabric(),
+        code,
+        fabric,
+        width,
+        price,
+        per,
+        colors: colors.map((name) => ({ name, code: "" })),
+      },
+      author,
+    );
     // Giá có từ trước ngày lên các đơn mẫu, 9 giờ sáng giờ Việt Nam.
     p.prices = [{ at: `${ago(days)}T02:00:00.000Z`, price, per, author }];
   }
@@ -124,6 +148,7 @@ export function addSampleOrders(d: Data) {
       per,
       cost: Math.round(costCny * d.settings.fxRate),
       costCny,
+      shipCny: 0,
       actual: 0,
     };
   };
@@ -132,6 +157,10 @@ export function addSampleOrders(d: Data) {
   const knit = supplier("Dệt kim Kha Kiều", "+86 000 0000 001", "Thiệu Hưng, thun và cotton");
   const net = supplier("Vải lưới Trung Đại", "+86 000 0000 002", "Quảng Châu, lưới và hàng dệt thoi");
   const fleece = supplier("Nỉ Hoa Nam", "+86 000 0000 003", "Phật Sơn, nỉ các loại");
+  const carrier = (name: string, phone: string, note: string) =>
+    saveSupplier(d, null, { name, phone, note, kind: "shipping" });
+  const road = carrier("Vận tải Bằng Tường", "+86 000 0000 101", "Đường bộ qua Hữu Nghị, 5 đến 7 ngày");
+  const fast = carrier("Chuyển phát Đông Hưng", "+86 000 0000 102", "Hàng nhanh qua Móng Cái, 2 đến 3 ngày");
 
   const made: Order[] = [];
   /** Khách và nhà cung cấp mẫu đã có sẵn, đơn mẫu chỉ trỏ tới theo tên. */
@@ -166,6 +195,8 @@ export function addSampleOrders(d: Data) {
       supplier: s.supplier ? ref(d.suppliers, s.supplier) : null,
       payer: s.payer ?? "shop",
       staffId: null,
+      // Đơn mẫu chia lần lượt cho các chi nhánh.
+      branchId: d.branches[made.length % (d.branches.length || 1)]?.id ?? null,
     });
     for (const x of STAGES.slice(1, STAGES.findIndex((x) => x.id === s.stage) + 1))
       moveOrder(d, o.id, x.id, { trusted: true });
@@ -197,7 +228,7 @@ export function addSampleOrders(d: Data) {
     });
   const told = label("Đã báo đơn");
 
-  /** Chốt tỷ giá, chi phí khác và rải thời điểm trong nhật ký của một đơn mẫu. */
+  /** Chốt tỷ giá, cước vận chuyển, chi phí khác và rải thời điểm trong nhật ký của một đơn mẫu. */
   const settle = (o: Order) => {
     if (o.lines.some((l) => l.costCny > 0)) {
       // Đơn đã về hoặc xong thì tỷ giá là số thực trả; đơn trước đó còn tạm tính. Vài đơn lệch tỷ giá mặc định.
@@ -205,9 +236,18 @@ export function addSampleOrders(d: Data) {
       o.fxRate = o.stage === "new" ? 0 : fx;
       o.fxFinal = o.stage === "arrived" || o.stage === "done";
       for (const l of o.lines) if (l.costCny > 0) l.cost = Math.round(l.costCny * fx);
-      // Phí vận chuyển và thuế khoảng 3% tiền vải, làm tròn nghìn.
+      if (o.stage !== "new") {
+        // Mỗi mã vải một giá cước (¥ cho một ký hoặc mét): hàng nhanh đắt hơn đường bộ, vải tính mét thì cước nhỏ.
+        const express = o.id % 4 === 0;
+        o.carrierId = (express ? fast : road).id;
+        for (const l of o.lines) {
+          const step = [...l.product].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 3;
+          l.shipCny = l.per === "m" ? 0.4 + step * 0.1 : 2 + step * 0.5 + (express ? 1.5 : 0);
+        }
+      }
+      // Thuế và phí chuyển tiền khoảng 1% tiền vải, làm tròn nghìn.
       const cost = orderCost(o);
-      o.otherCost = o.stage === "new" || !cost ? 0 : Math.round((cost * 0.03) / 1000) * 1000;
+      o.otherCost = o.stage === "new" || !cost ? 0 : Math.round((cost * 0.01) / 1000) * 1000;
     }
     // Rải thời điểm trong nhật ký để không trùng nhau; đơn cũ thì đi hết các bước trong ba tuần.
     const start = new Date(`${o.date}T08:30:00`).getTime();
@@ -399,6 +439,22 @@ export function addSampleOrders(d: Data) {
   });
 
   for (const o of made) settle(o);
+
+  // Cước của các đơn đã xong được trả khi hàng về; hai đơn gần nhất còn nợ cước, để công nợ vận chuyển có số liệu.
+  const shipped = made.filter((o) => o.stage === "done" && o.carrierId !== null);
+  for (const o of shipped.slice(0, -2)) {
+    const cost = orderShipping(d, o);
+    if (cost)
+      createPayment(d, {
+        supplierId: o.carrierId!,
+        orderId: o.id,
+        date: o.log.at(-1)!.at.slice(0, 10),
+        amount: cost,
+        source: "shop",
+        method: "bank",
+        note: "Trả cước khi hàng về",
+      });
+  }
 }
 
 const COLORS: Record<string, string> = {
@@ -665,6 +721,14 @@ export function sampleData(sellers: number[] = []): Data {
   addSampleOrders(d);
   addSampleDocs(d);
   addSamplePrices(d);
+  // Hàng mẫu nhập hết vào kho đầu; rải các mã sang những kho còn lại để thấy tồn theo từng kho.
+  // Cây đang giữ cho đơn thì để nguyên, vì phiếu xuất của một đơn chỉ lấy hàng từ một kho.
+  if (d.warehouses.length > 1)
+    for (const r of d.rolls) {
+      const at = d.products.findIndex((p) => p.id === r.productId);
+      if (r.slipId === null && r.orderId === null)
+        r.warehouseId = d.warehouses[at % d.warehouses.length].id;
+    }
   // Chia lệch có chủ ý: 0, 0, 1, 0, 1, 2 rồi lặp lại, để doanh số từng người khác nhau.
   const turns = [0, 0, 1, 0, 1, 2];
   if (sellers.length)

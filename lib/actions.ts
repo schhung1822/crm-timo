@@ -1,5 +1,6 @@
 import { findColor, requireColors } from "./colors";
 import { fold, kg as kgText, sumKg } from "./format";
+import { rollWarehouse, warehouseIdOf, warehouseName } from "./places";
 import { balanceOf, canTake, lineNet, lineTotal, netKg, returnedKeys, returnedKg } from "./queries";
 import type { Customer, Data, Product, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
 
@@ -44,6 +45,8 @@ export type ImportInput = {
   note: string;
   /** Hàng về cho một đơn đặt hàng thì giữ riêng cho đơn đó */
   orderId?: number;
+  /** Kho nhận hàng; không ghi thì vào kho mặc định (kho đầu danh sách) */
+  warehouseId?: number | null;
   lines: { color: string; hex: string; lot: string; kgs: number[]; cost?: number }[];
 };
 
@@ -56,6 +59,11 @@ export function importRolls(d: Data, input: ImportInput) {
     need(l.kgs.length, `Màu ${l.color.trim()} chưa có số ký.`);
   }
   requireColors(d, lines.map((l) => l.color));
+  need(
+    input.warehouseId == null || d.warehouses.some((w) => w.id === input.warehouseId),
+    "Kho nhập không còn trong danh sách, hãy chọn lại kho.",
+  );
+  const warehouseId = warehouseIdOf(d, input.warehouseId);
 
   let product;
   if ("id" in input.product) {
@@ -99,6 +107,7 @@ export function importRolls(d: Data, input: ImportInput) {
         slipId: null,
         orderId: input.orderId ?? null,
         cost: l.cost ?? 0,
+        warehouseId,
       });
     }
   }
@@ -111,6 +120,7 @@ export function importRolls(d: Data, input: ImportInput) {
     rolls: all.length,
     kg: sumKg(all),
     note: input.note.trim(),
+    warehouseId,
   };
   d.imports.push(doc);
   return doc;
@@ -147,6 +157,8 @@ export type SlipInput = {
   date: string;
   lines: SlipLine[];
   orderId?: number | null;
+  /** Kho xuất hàng; không ghi thì là kho mặc định (kho đầu danh sách) */
+  warehouseId?: number | null;
 };
 
 /** Kiểm tra và dựng phiếu xuất nhưng chưa ghi, dùng cho cả xem trước lẫn lưu. */
@@ -157,6 +169,11 @@ export function buildSlip(d: Data, input: SlipInput): Slip {
   );
   need(input.date, "Chưa chọn ngày xuất.");
   need(input.lines.length, "Phiếu chưa có mặt hàng nào.");
+  need(
+    input.warehouseId == null || d.warehouses.some((w) => w.id === input.warehouseId),
+    "Kho xuất không còn trong danh sách, hãy chọn lại kho.",
+  );
+  const warehouseId = warehouseIdOf(d, input.warehouseId);
   const used = new Set<number>();
   for (const l of input.lines) {
     const name = [l.label.trim(), l.color.trim()].filter(Boolean).join(" – ");
@@ -176,6 +193,11 @@ export function buildSlip(d: Data, input: SlipInput): Slip {
         `${name}: có cây không còn trong kho, hãy chọn lại.`,
       );
       need(canTake(roll, input.orderId ?? null), `${name}: có cây đang giữ cho đơn đặt hàng khác.`);
+      // Mỗi phiếu chỉ xuất từ một kho, để tồn của từng kho trừ đúng.
+      need(
+        rollWarehouse(d, roll) === warehouseId,
+        `${name}: có cây không nằm ở ${warehouseName(d, warehouseId) || "kho xuất của phiếu"}. Mỗi phiếu chỉ xuất hàng từ một kho, hãy chọn lại cây hoặc lập phiếu riêng cho kho kia.`,
+      );
       used.add(rollId);
     }
   }
@@ -187,6 +209,8 @@ export function buildSlip(d: Data, input: SlipInput): Slip {
     lines: input.lines,
     total: input.lines.reduce((sum, l) => sum + lineTotal(l), 0),
     orderId: input.orderId ?? null,
+    // Phiếu chỉ có hàng giao thẳng thì không đụng tới kho nào.
+    warehouseId: used.size ? warehouseId : null,
   };
 }
 

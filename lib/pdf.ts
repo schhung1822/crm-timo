@@ -745,7 +745,8 @@ export async function fabrics(data: Data) {
       const hex = listed?.hex ?? c.hex;
       return {
         hex: /^#[0-9a-f]{6}$/i.test(hex) ? hex : GRAY,
-        code: listed ? colorCode(listed) : "",
+        // Có mã màu riêng của vải (số trên thẻ màu) thì in mã đó, khách đặt theo đúng số trên thẻ.
+        code: c.code?.trim() || (listed ? colorCode(listed) : ""),
         name: t(listed?.name ?? c.name),
       };
     });

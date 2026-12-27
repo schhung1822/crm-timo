@@ -19,12 +19,14 @@ import { useReadOnly } from "@/components/app/access";
 import { CustomerFormDialog } from "@/components/app/customer-form";
 import { DocumentDialog, type DocRef } from "@/components/app/documents";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
+import { useWarehouseChoice, WarehousePicker } from "@/components/app/places";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { buildSlip, createSlip, type SlipInput } from "@/lib/actions";
 import { kg, kgNum, matches, money, sumKg, today } from "@/lib/format";
-import { createOrderSlip, slipDraftOf } from "@/lib/orders";
+import { createOrderSlip, heldRolls, orderWarehouse, slipDraftOf } from "@/lib/orders";
+import { inWarehouse, manyWarehouses, warehouseName, warehouseSpread } from "@/lib/places";
 import {
   balanceOf,
   canTake,
@@ -60,7 +62,12 @@ type Line = StockLine | DirectLine;
 
 let lastKey = 0;
 
-function toSlipLine(d: Data, line: Line, orderId: number | null): SlipLine {
+function toSlipLine(
+  d: Data,
+  line: Line,
+  orderId: number | null,
+  warehouseId: number | null,
+): SlipLine {
   if (line.type === "direct")
     return {
       productId: null,
@@ -79,7 +86,9 @@ function toSlipLine(d: Data, line: Line, orderId: number | null): SlipLine {
     price: line.price,
     core: line.core,
     rolls: line.picked.flatMap((id) => {
-      const roll = d.rolls.find((r) => r.id === id && canTake(r, orderId));
+      const roll = d.rolls.find(
+        (r) => r.id === id && canTake(r, orderId) && inWarehouse(d, r, warehouseId),
+      );
       return roll ? [{ rollId: id, kg: roll.kg }] : [];
     }),
   };
@@ -95,6 +104,15 @@ export function SlipView() {
   const [doc, setDoc] = useState<DocRef | null>(null);
   const [linked, setLinked] = useState<number | null>(null);
   const router = useRouter();
+  // Kho xuất: mỗi phiếu chỉ lấy cây của một kho. Điền sẵn kho dùng lần trước trên máy này.
+  const [warehouseId, chooseWarehouse] = useWarehouseChoice();
+  const byWarehouse = manyWarehouses(data);
+  /** Đổi kho thì các cây đã chọn ở kho cũ không còn hợp lệ: giữ các dòng, bỏ phần cây đã chọn. */
+  const setWarehouse = (id: number) => {
+    if (id === warehouseId) return;
+    chooseWarehouse(id);
+    setLines((all) => all.map((l) => (l.type === "stock" ? { ...l, picked: [] } : l)));
+  };
 
   // Mở từ nút "Xuất cho khách" của một đơn đặt hàng: điền sẵn khách và hàng của đơn.
   const asked = useSearchParams().get("don");
@@ -103,10 +121,13 @@ export function SlipView() {
     setApplied(asked);
     const from = data.orders.find((o) => o.id === Number(asked));
     if (from) {
+      // Xuất từ kho đang giữ hàng của đơn; đơn chưa giữ cây nào thì kho của chi nhánh nhận đơn.
+      const source = orderWarehouse(data, from);
+      if (source !== null) chooseWarehouse(source);
       setLinked(from.id);
       setCustomerId(from.customerId);
       setLines(
-        slipDraftOf(data, from).map((x, i) => ({
+        slipDraftOf(data, from, source).map((x, i) => ({
           ...x,
           key: -1 - i,
           type: "stock",
@@ -129,7 +150,11 @@ export function SlipView() {
 
   const customer = data.customers.find((c) => c.id === customerId);
   const balance = customer ? balanceOf(data, customer) : 0;
-  const slipLines = lines.map((l) => toSlipLine(data, l, orderId));
+  const slipLines = lines.map((l) => toSlipLine(data, l, orderId, warehouseId));
+  // Cây đang giữ cho đơn mà nằm ở kho khác: phải lập phiếu riêng cho kho đó.
+  const heldElsewhere = order
+    ? heldRolls(data, order.id).filter((r) => !inWarehouse(data, r, warehouseId))
+    : [];
   const total = slipLines.reduce((n, l) => n + lineTotal(l), 0);
   const rolls = slipLines.reduce((n, l) => n + l.rolls.length, 0);
   const gross = sumKg(slipLines.map(lineKg));
@@ -141,7 +166,7 @@ export function SlipView() {
   const input = (): SlipInput => {
     if (lines.some((l) => l.type === "direct" && l.weights.pending.trim()))
       throw new Error("Còn số ký chưa đọc được, hãy sửa hoặc xoá đi.");
-    return { customerId, date: day, lines: slipLines, orderId };
+    return { customerId, date: day, lines: slipLines, orderId, warehouseId };
   };
 
   const preview = () => {
@@ -228,8 +253,23 @@ export function SlipView() {
                 </Button>
               </div>
             )}
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
+            {heldElsewhere.length > 0 && (
+              <p role="note" className="rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning">
+                Đơn {order?.no} còn hàng đang giữ ở kho khác: {warehouseSpread(data, heldElsewhere)}.
+                Mỗi phiếu chỉ xuất từ một kho, nên xuất xong phiếu này hãy lập thêm phiếu cho kho
+                đó.
+              </p>
+            )}
+            <div
+              className={cn(
+                "grid gap-4",
+                byWarehouse
+                  ? "sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_14rem_11rem]"
+                  : "sm:grid-cols-[minmax(0,1fr)_11rem]",
+              )}
+            >
               <Field
+                className={cn(byWarehouse && "sm:col-span-2 xl:col-span-1")}
                 label="Khách hàng"
                 hint={
                   customer &&
@@ -262,6 +302,17 @@ export function SlipView() {
                   </div>
                 )}
               </Field>
+              {byWarehouse && (
+                <Field label="Xuất từ kho">
+                  {(id) => (
+                    <WarehousePicker
+                      id={id}
+                      value={warehouseId}
+                      onChange={(next) => next !== null && setWarehouse(next)}
+                    />
+                  )}
+                </Field>
+              )}
               <Field label="Ngày xuất">
                 {(id) => (
                   <TextInput
@@ -276,7 +327,8 @@ export function SlipView() {
 
             {lines.length === 0 && (
               <Empty>
-                Phiếu chưa có hàng. Chọn cây trong kho, hoặc ghi hàng giao thẳng từ xưởng.
+                Phiếu chưa có hàng. Chọn cây trong {byWarehouse ? warehouseName(data, warehouseId) : "kho"},
+                hoặc ghi hàng giao thẳng từ xưởng.
               </Empty>
             )}
             <div className="grid items-start gap-4 2xl:grid-cols-2">
@@ -286,6 +338,7 @@ export function SlipView() {
                   line={line}
                   slipLine={slipLines[i]}
                   orderId={orderId}
+                  warehouseId={warehouseId}
                   onChange={(next) => patch(line.key, next)}
                   onRemove={() => setLines((all) => all.filter((l) => l.key !== line.key))}
                 />
@@ -295,7 +348,7 @@ export function SlipView() {
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" className="h-10 bg-card" onClick={() => setPicking(true)}>
                 <PlusIcon />
-                Hàng trong kho
+                {byWarehouse ? `Hàng trong ${warehouseName(data, warehouseId)}` : "Hàng trong kho"}
               </Button>
               <Button variant="ghost" className="h-10" onClick={addDirect}>
                 <PlusIcon />
@@ -307,6 +360,12 @@ export function SlipView() {
           <Card className="lg:sticky lg:top-8">
             <CardContent className="flex flex-col gap-4">
               <dl className="grid grid-cols-[1fr_auto] items-baseline gap-y-1.5 [&_dd]:text-right [&_dt]:text-muted-foreground">
+                {byWarehouse && lines.some((l) => l.type === "stock") && (
+                  <>
+                    <dt>Kho xuất</dt>
+                    <dd>{warehouseName(data, warehouseId)}</dd>
+                  </>
+                )}
                 <dt>Mặt hàng</dt>
                 <dd>{lines.length}</dd>
                 <dt>Số cây</dt>
@@ -348,6 +407,7 @@ export function SlipView() {
         onOpenChange={setPicking}
         taken={lines.flatMap((l) => (l.type === "stock" ? [`${l.productId}|${l.color}`] : []))}
         orderId={orderId}
+        warehouseId={warehouseId}
         onPick={addStock}
       />
       <CustomerFormDialog open={adding} onOpenChange={setAdding} onSaved={setCustomerId} />
@@ -360,12 +420,14 @@ function LineCard({
   line,
   slipLine,
   orderId,
+  warehouseId,
   onChange,
   onRemove,
 }: {
   line: Line;
   slipLine: SlipLine;
   orderId: number | null;
+  warehouseId: number | null;
   onChange: (next: Partial<StockLine> | Partial<DirectLine>) => void;
   onRemove: () => void;
 }) {
@@ -389,7 +451,12 @@ function LineCard({
         </div>
 
         {line.type === "stock" ? (
-          <RollPicker line={line} orderId={orderId} onChange={(picked) => onChange({ picked })} />
+          <RollPicker
+            line={line}
+            orderId={orderId}
+            warehouseId={warehouseId}
+            onChange={(picked) => onChange({ picked })}
+          />
         ) : (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -512,25 +579,37 @@ function CoreChoice({ value, onChange }: { value: number; onChange: (core: numbe
 function RollPicker({
   line,
   orderId,
+  warehouseId,
   onChange,
 }: {
   line: StockLine;
   orderId: number | null;
+  warehouseId: number | null;
   onChange: (ids: number[]) => void;
 }) {
-  const inStock = useData().rolls.filter(
+  const data = useData();
+  const everywhere = data.rolls.filter(
     (r) => r.productId === line.productId && r.color === line.color && r.slipId === null,
   );
+  // Chỉ cây của kho xuất mới lấy được vào phiếu.
+  const inStock = everywhere.filter((r) => inWarehouse(data, r, warehouseId));
   const rolls = inStock.filter((r) => canTake(r, orderId));
   const held = inStock.length - rolls.length;
   const picked = rolls.filter((r) => line.picked.includes(r.id)).map((r) => r.id);
   const all = picked.length === rolls.length;
+  // Kho khác còn màu này: nhắc để đổi kho xuất hoặc chuyển kho, thay vì tưởng đã hết hàng.
+  const elsewhere = warehouseSpread(
+    data,
+    everywhere.filter((r) => !inWarehouse(data, r, warehouseId) && canTake(r, orderId)),
+  );
   if (!rolls.length)
     return (
       <p className="text-destructive">
         {held
           ? `${held} cây còn lại đang giữ cho đơn đặt hàng khác. Hãy bỏ dòng này.`
-          : "Màu này vừa hết trong kho. Hãy bỏ dòng này."}
+          : elsewhere
+            ? `${warehouseName(data, warehouseId)} không còn màu này. Kho khác còn: ${elsewhere}. Hãy bỏ dòng này, hoặc đổi kho xuất của phiếu.`
+            : "Màu này vừa hết trong kho. Hãy bỏ dòng này."}
       </p>
     );
 
@@ -578,6 +657,7 @@ function RollPicker({
           Không tính {held} cây đang giữ cho đơn đặt hàng khác.
         </p>
       )}
+      {elsewhere && <p className="mt-2 text-muted-foreground">Kho khác còn: {elsewhere}.</p>}
     </div>
   );
 }
@@ -587,19 +667,22 @@ function StockPicker({
   onOpenChange,
   taken,
   orderId,
+  warehouseId,
   onPick,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   taken: string[];
   orderId: number | null;
+  /** Kho xuất của phiếu: chỉ hiện hàng đang có ở kho này */
+  warehouseId: number | null;
   onPick: (productId: number, color: string) => void;
 }) {
   const data = useData();
   const [query, setQuery] = useState("");
   const options = data.products
     .flatMap((p) =>
-      stockOf(data, p).colors.map((c) => {
+      stockOf(data, p, warehouseId).colors.map((c) => {
         const rolls = c.rolls.filter((r) => canTake(r, orderId));
         return { ...c, rolls, kg: sumKg(rolls.map((r) => r.kg)), product: p };
       }),
@@ -624,7 +707,11 @@ function StockPicker({
         bodyClassName="flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
       >
         <DialogHeader>
-          <DialogTitle>Chọn hàng trong kho</DialogTitle>
+          <DialogTitle>
+            {manyWarehouses(data)
+              ? `Chọn hàng trong ${warehouseName(data, warehouseId)}`
+              : "Chọn hàng trong kho"}
+          </DialogTitle>
         </DialogHeader>
         <SearchInput label="Tìm mã, tên vải, màu" value={query} onChange={setQuery} />
         <ul className="-mx-2 overflow-y-auto">
@@ -653,7 +740,11 @@ function StockPicker({
             </li>
           ))}
           {options.length === 0 && (
-            <li className="px-2 py-8 text-center text-muted-foreground">Không còn màu nào khớp.</li>
+            <li className="px-2 py-8 text-center text-muted-foreground">
+              {manyWarehouses(data)
+                ? `${warehouseName(data, warehouseId)} không còn màu nào khớp. Hàng ở kho khác thì đổi kho xuất của phiếu.`
+                : "Không còn màu nào khớp."}
+            </li>
           )}
         </ul>
       </DialogContent>

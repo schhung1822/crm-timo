@@ -17,6 +17,7 @@ export type ColorRow = {
   /** Các số này không hiện ở bước lên đơn, giữ nguyên để không mất khi sửa đơn */
   cost: number;
   costCny: number;
+  shipCny: number;
   actual: number;
 };
 
@@ -66,6 +67,7 @@ export function groupsOf(lines: OrderLine[], keepActual: boolean): Group[] {
       qty: numberText(l.qty),
       cost: l.cost,
       costCny: l.costCny,
+      shipCny: l.shipCny,
       actual: keepActual ? l.actual : 0,
     };
     const empty = !l.color && !l.qty;
@@ -95,7 +97,9 @@ export function groupsOf(lines: OrderLine[], keepActual: boolean): Group[] {
 
 export function linesOf(groups: Group[]): OrderLine[] {
   return groups.flatMap((g) => {
-    const rows = g.colors.length ? g.colors : [{ name: "", qty: "", cost: 0, costCny: 0, actual: 0 }];
+    const rows = g.colors.length
+      ? g.colors
+      : [{ name: "", qty: "", cost: 0, costCny: 0, shipCny: 0, actual: 0 }];
     return rows.map(
       (c): OrderLine => ({
         product: g.product,
@@ -106,6 +110,7 @@ export function linesOf(groups: Group[]): OrderLine[] {
         qty: parseQty(c.qty),
         cost: c.cost,
         costCny: c.costCny,
+        shipCny: c.shipCny,
         actual: g.unit === g.per ? 0 : c.actual,
       }),
     );

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { cn } from "cn";
 import {
   ArrowRightIcon,
@@ -9,6 +9,7 @@ import {
   Maximize2Icon,
   PackagePlusIcon,
   PencilIcon,
+  SplitIcon,
   TruckIcon,
 } from "lucide-react";
 import { Confirm, Field, goldButton } from "@/components/app/bits";
@@ -18,6 +19,7 @@ import { DocumentDialog } from "@/components/app/documents";
 import { useCanEdit, useHasEdit } from "@/components/app/access";
 import { PhotoGallery } from "@/components/app/photo-gallery";
 import { mentionable, mentionedIds } from "@/lib/mentions";
+import { orderBranchName } from "@/lib/places";
 import { staffName, useOrderStaff, useStaff } from "@/lib/staff";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -25,11 +27,13 @@ import { DialogDescription, DialogHeader, DialogTitle, usePhone } from "@/compon
 import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
   addProof,
+  arrivedPart,
   awaitingPayment,
   commentOrder,
   deleteOrder,
   heldRolls,
   isWaiting,
+  lineShipVnd,
   needsProof,
   nextStage,
   orderLineTotal,
@@ -43,6 +47,8 @@ import {
   qtyNum,
   removeLogPhoto,
   slipDraftOf,
+  splitFamily,
+  splitRoot,
   stageLabel,
   UNIT_LABEL,
 } from "@/lib/orders";
@@ -51,9 +57,10 @@ import { lineCostVnd, orderEconomics } from "@/lib/profit";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
-import type { Order, Stage } from "@/lib/types";
+import type { Order, PartyKind, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { OrderSlip, OrderSlipDialog, SlipActions, SlipThumb } from "./order-slip";
+import { SplitDialog } from "./split-dialog";
 import { SupplyDialog } from "./supply-dialog";
 
 function time(iso: string) {
@@ -70,6 +77,7 @@ export function OrderDetail({
   onEdit,
   onCopy,
   onReceive,
+  onOpen,
   onClose,
 }: {
   order: Order;
@@ -78,11 +86,15 @@ export function OrderDetail({
   /** Lên đơn mới với khách và hàng giống đơn này */
   onCopy: () => void;
   onReceive: () => void;
+  /** Mở chi tiết một đơn khác: đơn vừa tách ra, hoặc đơn cùng nhóm tách */
+  onOpen: (id: number) => void;
   onClose: () => void;
 }) {
   const data = useData();
   const [asking, setAsking] = useState(false);
-  const [paying, setPaying] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  // Đang ghi một lần trả: tiền vải cho nhà cung cấp ("fabric") hoặc cước cho đơn vị vận chuyển ("shipping").
+  const [paying, setPaying] = useState<PartyKind | null>(null);
   const [supplying, setSupplying] = useState(false);
   const can = useCanEdit();
   const hasEdit = useHasEdit();
@@ -105,6 +117,9 @@ export function OrderDetail({
   const eco = orderEconomics(data, o);
 
   const held = heldRolls(data, o.id);
+  // Hàng mới về một phần thì nhắc tách phần đã về thành đơn riêng, để khách thanh toán trước.
+  const partial = edit && arrivedPart(data, o) !== null;
+  const family = splitFamily(data, o);
   const slips = data.slips.filter((s) => s.orderId === o.id);
   const shipped = slips.reduce((n, s) => n + s.total, 0);
   const open = o.stage !== "done";
@@ -122,7 +137,53 @@ export function OrderDetail({
   const wantsPayment = o.stage === "done" && paid.length === 0;
   const supplier = data.suppliers.find((s) => s.id === o.supplierId);
   const payable = orderPayable(data, o);
+  const carrier = data.suppliers.find((s) => s.id === o.carrierId);
+  const freight = orderPayable(data, o, "shipping");
   const customer = data.customers.find((c) => c.id === o.customerId);
+  // Tỷ giá, chi phí khác và lãi tạm tính của đơn. Đơn chỉ có nhà cung cấp thì nằm trong ô nhà cung cấp như trước;
+  // đơn có thêm đơn vị vận chuyển thì đứng riêng sau hai ô phải trả, vì lãi đã trừ cả tiền vải lẫn cước.
+  const profitRows = (
+    <>
+      {o.fxRate > 0 && (
+        <>
+          <dt>Tỷ giá</dt>
+          <dd>
+            {num(o.fxRate)} đ/¥
+            <span className="block text-muted-foreground">
+              {o.fxFinal ? "Theo số thực trả" : "Tạm tính, chưa chốt"}
+            </span>
+          </dd>
+        </>
+      )}
+      {o.otherCost > 0 && (
+        <>
+          <dt>Chi phí khác</dt>
+          <dd>{money(o.otherCost)}</dd>
+        </>
+      )}
+      {eco.profit !== null && (
+        <>
+          <dt>Lãi tạm tính</dt>
+          <dd className="font-semibold">
+            {money(eco.profit)}
+            {eco.margin !== null && (
+              <span className="ml-1 font-normal text-muted-foreground">
+                ({(eco.margin * 100).toFixed(1).replace(".", ",")}%)
+              </span>
+            )}
+            {(eco.estimated || eco.provisional) && (
+              <span className="block font-normal text-muted-foreground">
+                {[eco.estimated && "số ký ước tính", eco.provisional && "tỷ giá chưa chốt"]
+                  .filter(Boolean)
+                  .join(", ")}
+              </span>
+            )}
+          </dd>
+        </>
+      )}
+    </>
+  );
+  const hasProfitRows = o.fxRate > 0 || o.otherCost > 0 || eco.profit !== null;
 
   return (
     <>
@@ -186,7 +247,29 @@ export function OrderDetail({
               </Button>
             )}
             <LabelChips ids={o.labels} />
+            {orderBranchName(data, o) && (
+              <p className="text-muted-foreground">Chi nhánh: {orderBranchName(data, o)}</p>
+            )}
             {who && <p className="text-muted-foreground">Người phụ trách: {who}</p>}
+            {family.length > 0 && (
+              <p className="text-muted-foreground">
+                {o.splitFrom === null ? "Đã tách ra: " : "Đơn tách, cùng nhóm với: "}
+                {family.map((x, i) => (
+                  <Fragment key={x.id}>
+                    {i > 0 && ", "}
+                    <button
+                      type="button"
+                      onClick={() => onOpen(x.id)}
+                      className="rounded-sm font-medium text-foreground underline underline-offset-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      {x.no}
+                    </button>{" "}
+                    ({x.id === splitRoot(o) ? "đơn gốc, " : ""}
+                    {stageLabel(x.stage).toLowerCase()})
+                  </Fragment>
+                ))}
+              </p>
+            )}
             {open && !unpaid && paid.length > 0 && (
               <p className="text-muted-foreground">
                 Đã có ảnh xác minh thanh toán, xem ở Nhật ký bên dưới.
@@ -250,6 +333,12 @@ export function OrderDetail({
                         ? "Kho có sẵn một phần hàng của đơn này."
                         : "Kho chưa có hàng của đơn này. Đơn sẽ được đối soát rồi đặt nhà cung cấp."}
               </p>
+              {partial && (
+                <p className="mt-1.5 text-muted-foreground">
+                  Hàng mới về một phần. Tách phần đã về thành đơn riêng để khách thanh toán trước,
+                  phần còn lại vẫn chờ hàng ở đơn này.
+                </p>
+              )}
             </div>
             {slips.length > 0 && (
               <ul className="divide-y border-y">
@@ -290,6 +379,12 @@ export function OrderDetail({
                     Nhập hàng về
                   </Button>
                 )}
+                {partial && (
+                  <Button variant="outline" className="h-10" onClick={() => setSplitting(true)}>
+                    <SplitIcon />
+                    Tách phần đã về
+                  </Button>
+                )}
               </div>
             )}
           </section>
@@ -315,6 +410,8 @@ export function OrderDetail({
                             l.costCny > 0 &&
                               `nhập ¥${qtyNum(l.costCny)}/${l.per} (${num(lineCostVnd(data, o, l))} đ)`,
                             l.costCny === 0 && l.cost > 0 && `nhập ${num(l.cost)} đ/${l.per}`,
+                            l.shipCny > 0 &&
+                              `cước ¥${qtyNum(l.shipCny)}/${l.per} (${num(lineShipVnd(data, o, l))} đ)`,
                           ]
                             .filter(Boolean)
                             .join(", ")}
@@ -367,11 +464,12 @@ export function OrderDetail({
               <div>
                 <h3 className="font-semibold">Nhà cung cấp</h3>
                 <p className="text-muted-foreground">
-                  Chưa chọn. Điền khi xác nhận đơn với nhà cung cấp: giá nhập bằng tệ và tỷ giá.
+                  Chưa chọn. Điền khi xác nhận đơn với nhà cung cấp: giá nhập và cước vận chuyển bằng
+                  tệ, tỷ giá.
                 </p>
               </div>
               <Button variant="outline" className="h-10 self-start" onClick={() => setSupplying(true)}>
-                Chốt giá nhập và tỷ giá
+                Chốt giá nhập, cước và tỷ giá
               </Button>
             </section>
           )}
@@ -412,58 +510,68 @@ export function OrderDetail({
                     <dd className="font-semibold">{money(Math.abs(payable.left))}</dd>
                   </>
                 )}
-                {o.fxRate > 0 && (
-                  <>
-                    <dt>Tỷ giá</dt>
-                    <dd>
-                      {num(o.fxRate)} đ/¥
-                      <span className="block text-muted-foreground">
-                        {o.fxFinal ? "Theo số thực trả" : "Tạm tính, chưa chốt"}
-                      </span>
-                    </dd>
-                  </>
-                )}
-                {o.otherCost > 0 && (
-                  <>
-                    <dt>Chi phí khác</dt>
-                    <dd>{money(o.otherCost)}</dd>
-                  </>
-                )}
-                {eco.profit !== null && (
-                  <>
-                    <dt>Lãi tạm tính</dt>
-                    <dd className="font-semibold">
-                      {money(eco.profit)}
-                      {eco.margin !== null && (
-                        <span className="ml-1 font-normal text-muted-foreground">
-                          ({(eco.margin * 100).toFixed(1).replace(".", ",")}%)
-                        </span>
-                      )}
-                      {(eco.estimated || eco.provisional) && (
-                        <span className="block font-normal text-muted-foreground">
-                          {[eco.estimated && "số ký ước tính", eco.provisional && "tỷ giá chưa chốt"]
-                            .filter(Boolean)
-                            .join(", ")}
-                        </span>
-                      )}
-                    </dd>
-                  </>
-                )}
+                {!carrier && profitRows}
               </dl>
               {can("suppliers") && (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="outline"
                     className="h-10"
-                    onClick={() => setPaying(true)}
+                    onClick={() => setPaying("fabric")}
                   >
                     Trả tiền nhà cung cấp
                   </Button>
                   <Button variant="ghost" className="h-10" onClick={() => setSupplying(true)}>
-                    Sửa giá nhập, tỷ giá
+                    Sửa giá nhập, cước, tỷ giá
                   </Button>
                 </div>
               )}
+            </section>
+          )}
+          {carrier && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">{carrier.name}</h3>
+                <p className="text-muted-foreground">Đơn vị vận chuyển</p>
+              </div>
+              <dl className={figures}>
+                <dt>Cước vận chuyển</dt>
+                <dd>
+                  {freight.cost === null
+                    ? "Chờ số ký thực về"
+                    : freight.cost
+                      ? money(freight.cost)
+                      : "Chưa ghi cước"}
+                </dd>
+                <dt>Đã trả</dt>
+                <dd>{money(freight.paid)}</dd>
+                {freight.left !== null && freight.cost !== 0 && (
+                  <>
+                    <dt>{freight.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
+                    <dd className="font-semibold">{money(Math.abs(freight.left))}</dd>
+                  </>
+                )}
+              </dl>
+              {can("suppliers") && (
+                <Button
+                  variant="outline"
+                  className="h-10 self-start"
+                  onClick={() => setPaying("shipping")}
+                >
+                  Trả cước vận chuyển
+                </Button>
+              )}
+            </section>
+          )}
+          {carrier && hasProfitRows && (
+            <section className="flex flex-col gap-3 rounded-xl border p-3">
+              <div>
+                <h3 className="font-semibold">Tỷ giá và lãi của đơn</h3>
+                <p className="text-muted-foreground">
+                  Lãi là doanh thu trừ tiền vải, cước vận chuyển và chi phí khác.
+                </p>
+              </div>
+              <dl className={figures}>{profitRows}</dl>
             </section>
           )}
 
@@ -567,6 +675,12 @@ export function OrderDetail({
                 <PencilIcon />
                 Sửa đơn
               </Button>
+              {open && o.lines.length > 0 && (
+                <Button variant="outline" className="h-10" onClick={() => setSplitting(true)}>
+                  <SplitIcon />
+                  Tách đơn
+                </Button>
+              )}
               <Button variant="outline" className="h-10" onClick={onCopy}>
                 <CopyIcon />
                 Đặt lại như đơn này
@@ -585,8 +699,29 @@ export function OrderDetail({
       />
       <OrderSlipDialog order={slipOpen ? o : null} onClose={() => setSlipOpen(false)} />
       <SupplyDialog order={supplying ? o : null} onClose={() => setSupplying(false)} />
+      <SplitDialog
+        order={splitting ? o : null}
+        onClose={() => setSplitting(false)}
+        onDone={(id) => {
+          setSplitting(false);
+          onOpen(id);
+        }}
+      />
       {supplier && (
-        <PaymentDialog open={paying} onOpenChange={setPaying} supplier={supplier} orderId={o.id} />
+        <PaymentDialog
+          open={paying === "fabric"}
+          onOpenChange={(open) => setPaying(open ? "fabric" : null)}
+          supplier={supplier}
+          orderId={o.id}
+        />
+      )}
+      {carrier && (
+        <PaymentDialog
+          open={paying === "shipping"}
+          onOpenChange={(open) => setPaying(open ? "shipping" : null)}
+          supplier={carrier}
+          orderId={o.id}
+        />
       )}
       <Confirm
         open={asking}

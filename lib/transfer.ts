@@ -3,9 +3,18 @@ import { findColor, GRAY, saveColor } from "./colors";
 import { guard, parseCsv, toCsv, unguard, type CsvRow } from "./csv";
 import { blankFabric, fabricInput, saveFabric } from "./fabrics";
 import { date as dmy, fold, today } from "./format";
-import { orderCost, orderLineTotal, orderTotal, PAYER_LABEL, stageLabel, UNIT_LABEL } from "./orders";
+import {
+  orderCost,
+  orderLineTotal,
+  orderShipping,
+  orderTotal,
+  PAYER_LABEL,
+  stageLabel,
+  UNIT_LABEL,
+} from "./orders";
+import { branchName, warehouseName } from "./places";
 import { saveSupplier } from "./suppliers";
-import type { Data } from "./types";
+import type { Data, PartyKind } from "./types";
 import type { BookSheet, ColumnKind } from "./xlsx";
 
 /**
@@ -81,9 +90,13 @@ export const CSV_KINDS: KindInfo[] = [
       { key: "name", title: "Tên nhà cung cấp", also: ["nha cung cap", "ncc", "ten ncc"] },
       { key: "phone", title: "Số điện thoại", also: ["sdt", "dien thoai", "so dt", "dt"] },
       { key: "note", title: "Ghi chú", width: 30 },
+      { key: "kind", title: "Loại (vải hoặc vận chuyển)", also: ["loai", "phan loai"], width: 24 },
     ],
-    examples: [[`${EXAMPLE} Xưởng dệt A Phát`, "", "Wechat: aphat88"]],
-    hint: "Trùng tên thì cập nhật thông tin của nhà cung cấp đó.",
+    examples: [
+      [`${EXAMPLE} Xưởng dệt A Phát`, "", "Wechat: aphat88", "vải"],
+      [`${EXAMPLE} Vận tải Bằng Tường`, "", "Đường bộ, 5 đến 7 ngày", "vận chuyển"],
+    ],
+    hint: 'Gồm cả nhà cung cấp vải và đơn vị vận chuyển: cột Loại ghi "vận chuyển" cho đơn vị vận chuyển, để trống là nhà cung cấp vải. Trùng tên trong cùng một loại thì cập nhật thông tin của dòng đó.',
   },
   {
     key: "colors",
@@ -153,12 +166,13 @@ export const CSV_KINDS: KindInfo[] = [
       { key: "lot", title: "Lô (mẻ nhuộm)", also: ["lo", "me nhuom", "me", "so lo"], width: 16 },
       { key: "date", title: "Ngày nhập", also: ["ngay"], width: 14 },
       { key: "cost", title: "Giá nhập (đ/kg)", also: ["gia nhap", "gia von"], as: "money" },
+      { key: "warehouse", title: "Kho", also: ["ten kho", "kho hang", "kho nhap"], width: 16 },
     ],
     examples: [
-      [`${EXAMPLE} CT-210`, "Trắng sữa", "20", "L01", "25/12/2026", "92000"],
-      [`${EXAMPLE} CT-210`, "Trắng sữa", "21", "L01", "25/12/2026", "92000"],
+      [`${EXAMPLE} CT-210`, "Trắng sữa", "20", "L01", "25/12/2026", "92000", "Kho 1"],
+      [`${EXAMPLE} CT-210`, "Trắng sữa", "21", "L01", "25/12/2026", "92000", "Kho 1"],
     ],
-    hint: "Mỗi dòng là một cây vải. Nhập là thêm cây mới vào kho, nên nhập một tệp hai lần sẽ trùng cây.",
+    hint: "Mỗi dòng là một cây vải. Nhập là thêm cây mới vào kho, nên nhập một tệp hai lần sẽ trùng cây. Cột Kho ghi đúng tên kho ở Cài đặt; để trống thì cây vào kho mặc định (kho đầu danh sách).",
   },
 ];
 
@@ -171,10 +185,12 @@ export const VIEW_KINDS: KindInfo<ViewKind>[] = [
     needs: [],
     columns: [
       { key: "no", title: "Số đơn", width: 12 },
+      { key: "splitFrom", title: "Tách từ đơn", width: 12 },
       { key: "date", title: "Ngày đặt", width: 14 },
       { key: "customer", title: "Khách hàng" },
       { key: "phone", title: "Số điện thoại", width: 16 },
       { key: "stage", title: "Trạng thái" },
+      { key: "branch", title: "Chi nhánh" },
       { key: "staff", title: "Người phụ trách" },
       { key: "lines", title: "Số dòng hàng", as: "number" },
       { key: "total", title: "Thành tiền (đ)", as: "money" },
@@ -183,6 +199,8 @@ export const VIEW_KINDS: KindInfo<ViewKind>[] = [
       { key: "supplier", title: "Nhà cung cấp" },
       { key: "payer", title: "Trả tiền nhà cung cấp" },
       { key: "cost", title: "Tiền vải nhập (đ)", as: "money" },
+      { key: "carrier", title: "Đơn vị vận chuyển" },
+      { key: "shipping", title: "Cước vận chuyển (đ)", as: "money", width: 18 },
       { key: "otherCost", title: "Chi phí khác (đ)", as: "money" },
       { key: "labels", title: "Nhãn" },
       { key: "note", title: "Ghi chú", width: 30 },
@@ -200,6 +218,7 @@ export const VIEW_KINDS: KindInfo<ViewKind>[] = [
       { key: "date", title: "Ngày đặt", width: 14 },
       { key: "customer", title: "Khách hàng" },
       { key: "stage", title: "Trạng thái" },
+      { key: "branch", title: "Chi nhánh" },
       { key: "product", title: "Mã vải", width: 16 },
       { key: "color", title: "Màu", width: 18 },
       { key: "qty", title: "Số lượng đặt", as: "number" },
@@ -210,6 +229,7 @@ export const VIEW_KINDS: KindInfo<ViewKind>[] = [
       { key: "total", title: "Thành tiền (đ)", as: "money" },
       { key: "cost", title: "Giá nhập (đ)", as: "money" },
       { key: "costCny", title: "Giá nhập (¥)", as: "number" },
+      { key: "shipCny", title: "Cước vận chuyển (¥)", as: "number", width: 18 },
     ],
     examples: [],
     hint: "Mỗi dòng một mã vải của một đơn. Chỉ xuất để xem, không nhập lại.",
@@ -235,6 +255,9 @@ export type StaffNames = { id: number; displayName: string }[] | null;
 
 const header = (kind: SheetKind) => INFO[kind].columns.map((c) => c.title);
 
+/** Chữ ghi ở cột Loại của trang Nhà cung cấp. */
+const KIND_TEXT: Record<PartyKind, string> = { fabric: "vải", shipping: "vận chuyển" };
+
 const byDate = (d: Data) => [...d.orders].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
 
 /** Các dòng dữ liệu đang có trong sổ của một loại, theo đúng thứ tự cột của tệp. Ô trống là chuỗi rỗng. */
@@ -243,7 +266,7 @@ function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | n
     case "customers":
       return d.customers.map((c) => [c.name, c.phone, c.address, c.note, c.opening]);
     case "suppliers":
-      return d.suppliers.map((s) => [s.name, s.phone, s.note]);
+      return d.suppliers.map((s) => [s.name, s.phone, s.note, KIND_TEXT[s.kind]]);
     case "colors":
       return [...d.palette].sort((a, b) => a.code - b.code).map((c) => [c.code, c.name, c.hex]);
     case "fabrics":
@@ -273,20 +296,31 @@ function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | n
             a.r.id - b.r.id,
         )
         // Ngày ghi kiểu 25/12/2026: Excel bản nào mở rồi lưu lại thì đọc vào vẫn đúng ngày đó.
-        .map(({ r, code }) => [code, r.color, r.kg, r.lot, dmy(r.date), r.cost]);
+        .map(({ r, code }) => [
+          code,
+          r.color,
+          r.kg,
+          r.lot,
+          dmy(r.date),
+          r.cost,
+          warehouseName(d, r.warehouseId),
+        ]);
     }
     case "orders": {
       const phone = new Map(d.customers.map((c) => [c.id, c.phone]));
       const supplier = new Map(d.suppliers.map((s) => [s.id, s.name]));
       const label = new Map(d.labels.map((l) => [l.id, l.name]));
+      const orderNo = new Map(d.orders.map((o) => [o.id, o.no]));
       return byDate(d).map((o) => {
         const total = orderTotal(o);
         return [
           o.no,
+          o.splitFrom === null ? "" : (orderNo.get(o.splitFrom) ?? ""),
           dmy(o.date),
           o.customer,
           phone.get(o.customerId) ?? "",
           stageLabel(o.stage),
+          branchName(d, o.branchId),
           o.staffId === null
             ? "Chưa giao"
             : (staff?.find((s) => s.id === o.staffId)?.displayName ?? ""),
@@ -297,6 +331,8 @@ function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | n
           o.supplierId === null ? "" : (supplier.get(o.supplierId) ?? ""),
           o.supplierId === null ? "" : PAYER_LABEL[o.payer],
           orderCost(o) ?? "",
+          o.carrierId === null ? "" : (supplier.get(o.carrierId) ?? ""),
+          o.carrierId === null ? "" : (orderShipping(d, o) ?? ""),
           o.otherCost,
           o.labels.map((id) => label.get(id)).filter(Boolean).join("; "),
           o.note,
@@ -310,6 +346,7 @@ function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | n
           dmy(o.date),
           o.customer,
           stageLabel(o.stage),
+          branchName(d, o.branchId),
           l.product,
           l.color,
           l.qty,
@@ -320,6 +357,7 @@ function rowsOf(d: Data, kind: SheetKind, staff: StaffNames = null): (string | n
           orderLineTotal(l) ?? "",
           l.cost,
           l.costCny,
+          l.shipCny,
         ]),
       );
   }
@@ -640,22 +678,35 @@ function tally(out: SheetResult, before: unknown, after: unknown) {
   else out.updated++;
 }
 
+/** Cột Loại của trang Nhà cung cấp: để trống là nhà cung cấp vải. */
+function readKind(raw: string | undefined): PartyKind {
+  const text = fold((raw ?? "").trim());
+  if (!text) return "fabric";
+  if (/van chuyen|ship|^vc$/.test(text)) return "shipping";
+  if (/vai|cung cap|^ncc$|fabric/.test(text)) return "fabric";
+  return fail(`Cột Loại ghi "${raw}", chỉ nhận "vải" hoặc "vận chuyển".`);
+}
+
 function importParties({ d, sheet, out }: Ctx, row: RowOf, seen: Map<string, number>) {
   const supplier = sheet.kind === "suppliers";
   const name = (row.cells.name ?? "").trim();
   if (!name) fail(supplier ? "Thiếu tên nhà cung cấp." : "Thiếu tên khách hàng.");
-  const twice = seen.get(fold(name));
+  // Nhà cung cấp vải và đơn vị vận chuyển là hai danh sách tên riêng.
+  const kind = supplier ? readKind(cellOf(sheet, row, "kind")) : "fabric";
+  const key = `${kind}|${fold(name)}`;
+  const twice = seen.get(key);
   if (twice) fail(`Trùng tên với dòng ${twice} của tệp.`);
-  seen.set(fold(name), row.line);
+  seen.set(key, row.line);
   const phone = cellOf(sheet, row, "phone");
   const note = cellOf(sheet, row, "note");
   if (supplier) {
-    const old = d.suppliers.find((s) => fold(s.name) === fold(name));
+    const old = d.suppliers.find((s) => s.kind === kind && fold(s.name) === fold(name));
     const before = old && structuredClone(old);
     const next = {
       name,
       phone: phone === undefined ? (old?.phone ?? "") : readPhone(phone),
       note: note ?? old?.note ?? "",
+      kind,
     };
     tally(out, before, saveSupplier(d, old?.id ?? null, next));
     return;
@@ -710,7 +761,7 @@ function importFabric({ d, sheet, out, author }: Ctx, row: RowOf, extra: Extra) 
     const name = rawSupplier.trim();
     if (!name) supplierId = null;
     else {
-      let found = d.suppliers.find((s) => fold(s.name) === fold(name));
+      let found = d.suppliers.find((s) => s.kind === "fabric" && fold(s.name) === fold(name));
       if (!found) {
         found = saveSupplier(d, null, { name, phone: "", note: "" });
         extra.suppliers.push(found.name);
@@ -725,7 +776,7 @@ function importFabric({ d, sheet, out, author }: Ctx, row: RowOf, extra: Extra) 
   const colors = [...base.colors];
   for (const c of listed) {
     const name = findColor(d, c)!.name;
-    if (!colors.some((x) => fold(x) === fold(name))) colors.push(name);
+    if (!colors.some((x) => fold(x.name) === fold(name))) colors.push({ name, code: "" });
   }
 
   const next = {
@@ -752,7 +803,16 @@ type Extra = { colors: string[]; suppliers: string[]; products: string[] };
 
 /** Tồn kho: kiểm từng dòng, rồi gom theo mã vải và ngày thành từng lần nhập kho. */
 function importStock({ d, sheet, out }: Ctx, extra: Extra) {
-  type Roll = { code: string; color: string; kg: number; lot: string; date: string; cost: number };
+  type Roll = {
+    code: string;
+    color: string;
+    kg: number;
+    lot: string;
+    date: string;
+    cost: number;
+    /** Kho ghi trong tệp; null = để trống, vào kho mặc định */
+    warehouseId: number | null;
+  };
   const monthFirst = monthFirstIn(sheet.rows.map((r) => r.cells.date ?? ""));
   const rolls: Roll[] = [];
   for (const row of sheet.rows) {
@@ -768,6 +828,12 @@ function importStock({ d, sheet, out }: Ctx, extra: Extra) {
       const rawDate = (row.cells.date ?? "").trim();
       const date = rawDate ? readDate(rawDate, monthFirst) : today();
       if (!date) fail(`Ngày nhập "${rawDate}" chưa đọc được. Hãy ghi kiểu 25/12/2026.`);
+      const rawWarehouse = (row.cells.warehouse ?? "").trim();
+      const warehouse = d.warehouses.find((w) => fold(w.name) === fold(rawWarehouse));
+      if (rawWarehouse && !warehouse)
+        fail(
+          `Kho "${rawWarehouse}" chưa có trong danh sách. Hãy thêm kho ở Cài đặt, mục Kho và chi nhánh, hoặc sửa tên kho trong tệp.`,
+        );
       rolls.push({
         code,
         color,
@@ -775,6 +841,7 @@ function importStock({ d, sheet, out }: Ctx, extra: Extra) {
         lot: (row.cells.lot ?? "").trim(),
         date,
         cost: amount(row.cells.cost ?? "", true, "Giá nhập") ?? 0,
+        warehouseId: warehouse?.id ?? null,
       });
     } catch (e) {
       if (!(e instanceof RowError)) throw e;
@@ -786,11 +853,11 @@ function importStock({ d, sheet, out }: Ctx, extra: Extra) {
   extra.colors.push(...ensureColors(d, rolls.map((r) => r.color)));
   const groups = new Map<string, Roll[]>();
   for (const r of rolls) {
-    const key = `${fold(r.code)}|${r.date}`;
+    const key = `${fold(r.code)}|${r.date}|${r.warehouseId ?? ""}`;
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   for (const list of groups.values()) {
-    const { code, date } = list[0];
+    const { code, date, warehouseId } = list[0];
     const product = d.products.find((p) => fold(p.code) === fold(code));
     if (!product) extra.products.push(code);
     const lines = new Map<string, { color: string; hex: string; lot: string; cost: number; kgs: number[] }>();
@@ -805,11 +872,12 @@ function importStock({ d, sheet, out }: Ctx, extra: Extra) {
       product: product ? { id: product.id } : { code },
       date,
       note: "Nhập từ tệp Excel hoặc CSV",
+      warehouseId,
       lines: [...lines.values()],
     });
   }
   out.added = rolls.length;
-  out.extras.push(`Tạo ${groups.size} phiếu nhập kho, mỗi mã vải mỗi ngày một phiếu.`);
+  out.extras.push(`Tạo ${groups.size} phiếu nhập kho, mỗi mã vải mỗi ngày ở mỗi kho một phiếu.`);
 }
 
 /**

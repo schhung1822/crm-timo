@@ -56,6 +56,29 @@ export async function preparePhoto(file: Blob): Promise<Picture> {
   }
 }
 
+/**
+ * Bản JPEG gửi cho AI đọc (thẻ màu của nhà cung cấp): cạnh dài tối đa 1600 điểm, đủ nét để đọc chữ nhỏ. Ảnh
+ * vẫn nặng hơn `maxBytes` thì nén mạnh dần, vì một lần gọi API chỉ gửi được vài MB.
+ */
+export async function scanPicture(file: Blob, maxBytes: number): Promise<Blob> {
+  const image = await createImageBitmap(file, { imageOrientation: "from-image" });
+  try {
+    let blob: Blob | null = null;
+    for (const [max, quality] of [
+      [1600, 0.85],
+      [1600, 0.7],
+      [1280, 0.7],
+      [1024, 0.6],
+    ]) {
+      blob = await encode(draw(image, max), JPEG, quality);
+      if (blob.size <= maxBytes) break;
+    }
+    return blob!;
+  } finally {
+    image.close();
+  }
+}
+
 /** Bản JPEG của một ảnh. Ảnh đã là JPEG thì giữ nguyên, không nén lại. */
 export async function asJpeg(blob: Blob): Promise<Blob> {
   if (blob.type === JPEG) return blob;

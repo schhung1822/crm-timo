@@ -77,6 +77,26 @@ export const fold = (s: string) =>
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d");
 
+/**
+ * Gộp ô cho các dòng liền nhau cùng tên (không kể hoa thường và dấu): dòng đầu của nhóm mang số dòng của cả
+ * nhóm, các dòng sau là 0 vì đã nằm trong ô gộp phía trên. ["A", "a", "B"] → [2, 0, 1]. Dòng chưa ghi tên
+ * thì không gộp với dòng nào.
+ */
+export function sameRuns(names: string[]): number[] {
+  const rows: number[] = [];
+  let head = 0;
+  names.forEach((name, i) => {
+    if (i > 0 && name.trim() && fold(names[i - 1].trim()) === fold(name.trim())) {
+      rows[head]++;
+      rows.push(0);
+    } else {
+      head = i;
+      rows.push(1);
+    }
+  });
+  return rows;
+}
+
 /** Chỉ giữ chữ số, để so số điện thoại gõ có hay không có dấu cách. */
 export const digits = (s: string) => s.replace(/\D/g, "");
 

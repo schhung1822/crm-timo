@@ -9,6 +9,7 @@ import {
   PartyCombobox,
   type PartyOption,
 } from "@/components/app/party-combobox";
+import { BranchPicker, lastBranch, rememberBranch } from "@/components/app/places";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { digits, money, today } from "@/lib/format";
@@ -21,6 +22,7 @@ import {
   updateOrder,
   paymentProofs,
 } from "@/lib/orders";
+import { manyBranches, orderBranch } from "@/lib/places";
 import { balanceOf, METHOD_LABEL, stockOf } from "@/lib/queries";
 import { staffOptions, useStaff } from "@/lib/staff";
 import { attempt, useData, useSessionUser } from "@/lib/store";
@@ -147,6 +149,8 @@ function OrderForm({
   const base = order ?? copy;
   const [initial] = useState(() => ({
     staffId: order ? order.staffId : (me?.id ?? null),
+    // Đơn đang sửa hay chép lại giữ chi nhánh của đơn gốc; đơn mới điền chi nhánh lên đơn lần trước trên máy này.
+    branchId: base ? orderBranch(data, base) : lastBranch(data),
     customerId: base?.customerId ?? ("stage" in target ? (target.customerId ?? null) : null),
     newCustomer: null as NewCustomer | null,
     date: order?.date ?? today(),
@@ -270,6 +274,7 @@ function OrderForm({
       depositMethod: form.depositMethod,
       // Nhân viên bán hàng không điền nhà cung cấp; đơn sửa hay đặt lại giữ nguyên của đơn gốc.
       supplier: base?.supplierId != null ? { id: base.supplierId } : null,
+      carrierId: base?.carrierId ?? null,
       payer: base?.payer ?? ("shop" as const),
       note: form.note,
       labels: form.labels,
@@ -277,9 +282,11 @@ function OrderForm({
       // Ảnh phiếu giấy không còn nhập ở đây (đính vào nhật ký đơn); đơn cũ có ảnh thì giữ nguyên.
       photos: order?.photos ?? [],
       staffId: ownOnly && me ? me.id : form.staffId,
+      branchId: form.branchId,
     };
     const saved = attempt((d) => (order ? updateOrder(d, order.id, input) : createOrder(d, input)));
     if (!saved) return;
+    if (!order) rememberBranch(saved.branchId);
     toast(order ? `Đã lưu ${saved.no}.` : `Đã lên đơn ${saved.no} cho ${saved.customer}.`);
     close();
     if (!order) onSaved?.(saved);
@@ -422,6 +429,17 @@ function OrderForm({
           </fieldset>
 
           <div className="grid grid-cols-2 gap-3">
+            {manyBranches(data) && (
+              <Field label="Chi nhánh" hint="Chi nhánh nhận đơn này" className="col-span-2 sm:col-span-1">
+                {(id) => (
+                  <BranchPicker
+                    id={id}
+                    value={form.branchId}
+                    onChange={(branchId) => branchId !== null && set({ branchId })}
+                  />
+                )}
+              </Field>
+            )}
             <Field
               label="Tiền cọc (đ)"
               hint={form.deposit === 0 ? "Để trống nếu không cọc" : "Ghi vào công nợ của khách"}

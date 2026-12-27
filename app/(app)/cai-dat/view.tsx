@@ -13,6 +13,7 @@ import { toast } from "@/lib/toast";
 import { BANKS, bankOf } from "@/lib/vietqr";
 import { DataCard } from "./data-card";
 import { OrderRulesCard } from "./order-rules";
+import { PlacesCard } from "./places-card";
 
 const textarea =
   "w-full rounded-lg border border-input bg-card px-2.5 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
@@ -287,6 +288,7 @@ export function SettingsView() {
         </Card>
 
         <div className="flex flex-col gap-5">
+          <PlacesCard />
           <Card>
             <CardHeader>
               <CardTitle>Tài khoản nhận tiền</CardTitle>

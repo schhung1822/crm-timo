@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
-import { Trash2Icon, XIcon } from "lucide-react";
+import { LoaderCircleIcon, SparklesIcon, Trash2Icon, Undo2Icon, XIcon } from "lucide-react";
 import { useSeesFabricCost } from "@/components/app/access";
 import {
   Confirm,
@@ -27,28 +27,45 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { addProductPhotos, removeProductPhoto } from "@/lib/actions";
+import { ApiError } from "@/lib/api";
 import { colorCode, findColor, GRAY } from "@/lib/colors";
+import { aiReady, scanFabric, type ScanSource } from "@/lib/fabric-ai";
+import {
+  joinReports,
+  joinScans,
+  MAX_SCAN_IMAGES,
+  mergeScan,
+  type FabricScan,
+  type ScanConflict,
+  type ScanReport,
+} from "@/lib/fabric-scan";
 import {
   blankFabric,
+  cleanColorCode,
+  colorProblems,
   colorStock,
   deleteFabric,
   fabricInput,
   fabricUsage,
   priceHistory,
   saveFabric,
+  type FabricColor,
   type FabricInput,
 } from "@/lib/fabrics";
 import { dateTime, fold, kg, num } from "@/lib/format";
 import { lastFxRate, parseQty, qtyNum } from "@/lib/orders";
 import { attempt, useData, useSessionUser } from "@/lib/store";
+import { partiesOf } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
-import type { Product } from "@/lib/types";
+import type { PaletteColor, Product } from "@/lib/types";
 
 export type FabricTarget = {
   /** Đổi mỗi lần mở để hộp nhập lại từ đầu */
   key: number;
   /** null = vải mới */
   id: number | null;
+  /** Kết quả AI vừa đọc ở hộp thêm vải, mang sang khi chuyển qua sửa một mã vải đã có trong bảng */
+  scan?: FabricScan;
 };
 
 const PERS = (["kg", "m"] as const).map((value) => ({
@@ -128,31 +145,19 @@ function PriceHistory({ product }: { product: Product }) {
 /** Số ô ảnh trên một hàng trong hộp chi tiết (hộp hẹp hơn hộp ở mục Tồn kho). */
 const PHOTO_GRID = "sm:grid-cols-6";
 
-/**
- * Ảnh chi tiết của một mã vải, cùng bộ ảnh với mục Tồn kho. Bấm vào ảnh để xem lớn. Có `edit` thì
- * thêm, xoá được ngay tại đây, và lưu luôn chứ không chờ nút Lưu của hộp.
- */
-function Photos({ product: p, edit }: { product: Product; edit?: boolean }) {
+/** Ảnh chi tiết của một mã vải, cùng bộ ảnh với mục Tồn kho. Bấm vào ảnh để xem lớn. */
+function Photos({ product: p }: { product: Product }) {
   return (
     <section className="flex flex-col gap-2">
-      <h3 className={edit ? "text-sm font-medium" : "font-semibold"}>
-        Ảnh chi tiết ({p.photos.length})
-      </h3>
-      {p.photos.length === 0 && !edit ? (
+      <h3 className="font-semibold">Ảnh chi tiết ({p.photos.length})</h3>
+      {p.photos.length === 0 ? (
         <p className="text-muted-foreground">Vải này chưa có ảnh chi tiết.</p>
       ) : (
         <PhotoGallery
           className={PHOTO_GRID}
           title={[p.code, p.fabric].filter(Boolean).join(" · ")}
           photos={p.photos}
-          onAdd={edit ? (d, ids) => addProductPhotos(d, p.id, ids) : undefined}
-          onRemove={edit ? (d, id) => removeProductPhoto(d, p.id, id) : undefined}
         />
-      )}
-      {edit && (
-        <p className="text-sm text-muted-foreground">
-          Ảnh lưu ngay khi thêm hoặc xoá, không cần bấm Lưu.
-        </p>
       )}
     </section>
   );
@@ -163,10 +168,13 @@ export function FabricDialog({
   target,
   canEdit,
   onClose,
+  onOpen,
 }: {
   target: FabricTarget | null;
   canEdit: boolean;
   onClose: () => void;
+  /** Chuyển hộp sang sửa một mã vải khác, có thể mang theo kết quả AI vừa đọc */
+  onOpen: (id: number, scan?: FabricScan) => void;
 }) {
   const data = useData();
   const shown = useLast(target);
@@ -179,7 +187,13 @@ export function FabricDialog({
       >
         {shown &&
           (canEdit ? (
-            <FabricForm key={shown.key} product={product} close={onClose} />
+            <FabricForm
+              key={shown.key}
+              product={product}
+              seed={shown.scan}
+              close={onClose}
+              onOpen={onOpen}
+            />
           ) : (
             product && <FabricCard product={product} />
           ))}
@@ -262,7 +276,10 @@ function FabricCard({ product: p }: { product: Product }) {
                   >
                     <Swatch hex={listed?.hex ?? c.hex} className="size-7 rounded-md" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{c.name}</span>
+                      <span className="block truncate font-medium">
+                        {c.code && <span className="text-primary tabular-nums">{c.code} </span>}
+                        {c.name}
+                      </span>
                       <span className="block text-sm text-muted-foreground">
                         {[listed && colorCode(listed), left > 0 && `kho còn ${left} cây`]
                           .filter(Boolean)
@@ -281,22 +298,305 @@ function FabricCard({ product: p }: { product: Product }) {
   );
 }
 
-function FabricForm({ product, close }: { product: Product | null; close: () => void }) {
-  const data = useData();
-  const [form, setForm] = useState<FabricInput>(() =>
-    product ? fabricInput(product) : blankFabric(),
+const AI_MODE_KEY = "timo-fabric-ai";
+
+/** Người nhập chọn để AI điền từ ảnh hay tự nhập; lựa chọn được nhớ trên máy này. */
+function useAiMode() {
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(AI_MODE_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const change = (next: boolean) => {
+    setOn(next);
+    try {
+      localStorage.setItem(AI_MODE_KEY, next ? "1" : "0");
+    } catch {
+      // Trình duyệt chặn lưu (chế độ riêng tư): lựa chọn chỉ giữ trong lần mở này.
+    }
+  };
+  return [on, change] as const;
+}
+
+/** Máy chủ đã có khoá kie.ai để đọc ảnh chưa; null khi còn đang hỏi. */
+function useAiReady() {
+  const [ready, setReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void aiReady().then((r) => live && setReady(r));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return ready;
+}
+
+/** Chọn cách nhập: AI đọc ảnh rồi điền, hoặc tự nhập. */
+function ModeToggle({
+  ai,
+  disabled,
+  onChange,
+}: {
+  ai: boolean;
+  /** Máy chủ chưa có khoá kie.ai: chỉ còn cách tự nhập */
+  disabled: boolean;
+  onChange: (ai: boolean) => void;
+}) {
+  const item =
+    "flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50";
+  const on = "bg-card text-foreground shadow-sm";
+  const off = "text-muted-foreground hover:text-foreground";
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Cách nhập thông tin vải"
+      className="flex rounded-lg border bg-muted p-0.5"
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={ai}
+        disabled={disabled}
+        title={disabled ? "Máy chủ chưa có khoá kie.ai nên chưa dùng được AI" : undefined}
+        onClick={() => onChange(true)}
+        className={cn(item, ai ? on : off)}
+      >
+        <SparklesIcon className="size-4" />
+        AI điền từ ảnh
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={!ai}
+        onClick={() => onChange(false)}
+        className={cn(item, ai ? off : on)}
+      >
+        Tự nhập
+      </button>
+    </div>
   );
+}
+
+/** Tóm tắt lần AI vừa đọc: đã điền gì, bảng màu thêm gì, ô nào đang khác với ảnh để người nhập tự chọn. */
+function ScanSummary({
+  report,
+  canUndo,
+  onTake,
+  onUndo,
+  onClose,
+}: {
+  report: ScanReport;
+  canUndo: boolean;
+  onTake: (conflict: ScanConflict) => void;
+  onUndo: () => void;
+  onClose: () => void;
+}) {
+  const colors = [
+    report.added > 0 &&
+      `thêm ${report.added} màu${report.fresh ? `, trong đó ${report.fresh} màu mới sẽ vào Bảng màu chung khi lưu` : ""}`,
+    report.coded > 0 && `ghi mã cho ${report.coded} màu đã có`,
+    report.skipped.length > 0 &&
+      `bỏ qua ${report.skipped.length} màu đã có trong vải này (${report.skipped
+        .map((s) => s.code || s.name)
+        .join(", ")})`,
+  ]
+    .filter(Boolean)
+    .join("; ");
+  const nothing = !report.filled.length && !report.conflicts.length && !colors;
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm"
+    >
+      <div className="flex items-center gap-2">
+        <SparklesIcon className="size-4 shrink-0 text-primary" />
+        <span className="font-semibold">AI đã đọc ảnh</span>
+        <span className="ml-auto flex items-center gap-1">
+          {canUndo && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-8 px-2"
+              title="Trả form về như trước khi AI điền"
+              onClick={onUndo}
+            >
+              <Undo2Icon />
+              Hoàn tác
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            className="size-8"
+            aria-label="Ẩn kết quả AI đọc"
+            onClick={onClose}
+          >
+            <XIcon />
+          </Button>
+        </span>
+      </div>
+      {report.original && <p className="text-muted-foreground">Trên ảnh ghi: {report.original}</p>}
+      {nothing ? (
+        <p>Thông tin trên ảnh đã có sẵn trong form, không có gì để điền thêm.</p>
+      ) : (
+        <>
+          {report.filled.length > 0 && <p>Đã điền: {report.filled.join(", ")}.</p>}
+          {colors && <p>Bảng màu: {colors}.</p>}
+        </>
+      )}
+      {report.conflicts.length > 0 && (
+        <div>
+          <p className="font-medium">Các ô đang có giá trị khác với ảnh, AI giữ nguyên:</p>
+          <ul className="mt-1 flex flex-col gap-1.5">
+            {report.conflicts.map((c) => (
+              <li key={c.field} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 flex-1">
+                  {c.label}: đang là “{c.current}”, ảnh ghi “{c.found}”.
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-8 bg-card px-2.5"
+                  onClick={() => onTake(c)}
+                >
+                  Dùng theo ảnh
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="text-muted-foreground">Hãy xem lại các ô và bảng màu bên dưới rồi mới lưu.</p>
+    </div>
+  );
+}
+
+/**
+ * Một dòng trong bảng màu của vải: ô màu, mã màu riêng của vải, tên màu. Dòng AI đọc từ ảnh thì sửa được tên
+ * (và màu hiển thị, nếu là màu mới); dòng chọn từ danh sách màu thì tên cố định.
+ */
+function ColorRow({
+  color: c,
+  listed,
+  stock,
+  problem,
+  onChange,
+  onRemove,
+}: {
+  color: FabricColor;
+  /** Màu cùng tên trong danh sách màu dùng chung, nếu có */
+  listed: PaletteColor | undefined;
+  stock: number;
+  problem: string | undefined;
+  onChange: (patch: Partial<FabricColor>) => void;
+  onRemove: () => void;
+}) {
+  const draft = c.hex !== undefined;
+  const name = listed?.name ?? c.name.trim();
+  // Enter trong các ô nhỏ này không lưu cả form khi mới gõ dở.
+  const noSubmit = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter") e.preventDefault();
+  };
+  return (
+    <li
+      className={cn(
+        "flex flex-col gap-1 rounded-lg border bg-card py-1 pr-1 pl-2",
+        problem && "border-destructive",
+      )}
+    >
+      <div className="flex items-center gap-2">
+        {draft && !listed ? (
+          <input
+            type="color"
+            aria-label={`Màu hiển thị của ${name || "màu mới"}`}
+            value={c.hex}
+            onChange={(e) => onChange({ hex: e.target.value })}
+            className="size-7 shrink-0 cursor-pointer rounded-md border border-input bg-card p-0.5"
+          />
+        ) : (
+          <Swatch hex={listed?.hex ?? GRAY} className="size-7 rounded-md" />
+        )}
+        <TextInput
+          aria-label={`Mã màu của ${name || "màu mới"} trong vải này`}
+          title="Mã màu riêng của vải này, ví dụ số in trên thẻ màu"
+          placeholder="Mã"
+          className="h-8 w-14 shrink-0 px-1.5 text-center tabular-nums"
+          value={c.code}
+          onChange={(e) => onChange({ code: cleanColorCode(e.target.value) })}
+          onKeyDown={noSubmit}
+        />
+        <span className="min-w-0 flex-1">
+          {draft ? (
+            <TextInput
+              aria-label="Tên màu"
+              placeholder="Tên màu"
+              className="h-8 px-2 font-medium"
+              value={c.name}
+              onChange={(e) => onChange({ name: e.target.value })}
+              onKeyDown={noSubmit}
+            />
+          ) : (
+            <span className="block truncate font-medium">{name}</span>
+          )}
+          <span className="block truncate text-xs text-muted-foreground">
+            {[
+              draft ? (listed ? `Có sẵn ${colorCode(listed)}` : "Màu mới") : listed && colorCode(listed),
+              c.original,
+              stock > 0 && `kho ${stock} cây`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          className="size-8 shrink-0"
+          aria-label={`Bỏ màu ${name || "này"} khỏi bảng màu`}
+          onClick={onRemove}
+        >
+          <XIcon />
+        </Button>
+      </div>
+      {problem && <p className="pb-1 text-xs text-destructive">{problem}</p>}
+    </li>
+  );
+}
+
+function FabricForm({
+  product,
+  seed,
+  close,
+  onOpen,
+}: {
+  product: Product | null;
+  /** Kết quả AI đã đọc ở hộp thêm vải, khi người nhập chuyển sang sửa mã vải đã có này */
+  seed?: FabricScan;
+  close: () => void;
+  onOpen: (id: number, scan?: FabricScan) => void;
+}) {
+  const data = useData();
+  // Giá nhập gõ bằng tệ, có thể lẻ (10,5), nên giữ dạng chữ tới lúc lưu.
+  const seesCost = useSeesFabricCost();
+  // Mở từ hộp thêm vải sang một mã đã có: gộp ngay kết quả AI vào thông tin đang có của mã này.
+  const [start] = useState(() => {
+    const before = product ? fabricInput(product) : blankFabric();
+    const merged = seed ? mergeScan(data, before, seed, { cost: seesCost }) : null;
+    return { before, form: merged?.form ?? before, report: merged?.report ?? null };
+  });
+  const costText = (f: FabricInput) => (f.costCny ? qtyNum(f.costCny) : "");
+  const [form, setForm] = useState<FabricInput>(start.form);
+  const [cost, setCost] = useState(() => costText(start.form));
   const [editing, setEditing] = useState<ColorEditTarget | null>(null);
   const [removing, setRemoving] = useState(false);
   // Ảnh chọn lúc thêm vải mới: vải chưa có trong bảng nên giữ tạm, bấm Thêm vải mới lưu.
   const [drafts, setDrafts] = useState<File[]>([]);
   const set = (patch: Partial<FabricInput>) => setForm((f) => ({ ...f, ...patch }));
-  // Giá nhập gõ bằng tệ, có thể lẻ (10,5), nên giữ dạng chữ tới lúc lưu.
-  const seesCost = useSeesFabricCost();
-  const [cost, setCost] = useState(() => (product?.costCny ? qtyNum(product.costCny) : ""));
   const costCny = parseQty(cost);
   const fx = lastFxRate(data);
-  const suppliers: PartyOption[] = data.suppliers.map((s) => ({ ...s, detail: s.note }));
+  const suppliers: PartyOption[] = partiesOf(data, "fabric").map((s) => ({ ...s, detail: s.note }));
   const usage = useUsageText(product);
   const use = product ? fabricUsage(data, product) : null;
   const used = !!use && use.rolls + use.imports + use.slips + use.orders > 0;
@@ -306,14 +606,155 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
     !!product &&
     (form.price !== product.price || (form.price > 0 && form.per !== product.per));
 
+  // --- AI đọc ảnh ---
+  const [aiMode, setAiMode] = useAiMode();
+  const ready = useAiReady();
+  const aiOn = aiMode && ready === true;
+  const [scanning, setScanning] = useState(false);
+  const [report, setReport] = useState<ScanReport | null>(start.report);
+  const [lastScan, setLastScan] = useState<FabricScan | null>(seed ?? null);
+  // Form và những gì AI đã đọc ngay trước lần AI điền gần nhất, để hoàn tác.
+  const [undo, setUndo] = useState<{
+    form: FabricInput;
+    cost: string;
+    scan: FabricScan | null;
+  } | null>(() => (seed ? { form: start.before, cost: costText(start.before), scan: null } : null));
+
+  /**
+   * Gộp một kết quả AI đọc vào form. `more`: lượt kế tiếp của cùng một lần đọc (nhiều ảnh chia thành nhiều lượt
+   * gửi), nên báo cáo được cộng dồn và Hoàn tác vẫn đưa về trước lượt đầu. `restart`: đọc lại toàn bộ ảnh.
+   */
+  const applyScan = (scan: FabricScan, { more = false, restart = false } = {}) => {
+    const typed = parseQty(cost);
+    const base = { ...form, costCny: Number.isNaN(typed) ? form.costCny : typed };
+    const merged = mergeScan(data, base, scan, { cost: seesCost });
+    if (!(more && undo)) setUndo({ form, cost, scan: lastScan });
+    setForm(merged.form);
+    if (merged.form.costCny !== base.costCny) setCost(costText(merged.form));
+    setReport(more && report ? joinReports(report, merged.report) : merged.report);
+    // Giữ mọi thứ AI đã đọc trong hộp này (ảnh có thể được thêm làm nhiều lượt), để mang đủ sang mã vải đã có
+    // khi người nhập chọn "Bổ sung vào".
+    setLastScan(lastScan && !restart ? joinScans(lastScan, scan) : scan);
+  };
+  // AI trả lời sau vài chục giây: lúc đó phải gộp vào thứ đang có trên form, không phải thứ lúc bấm.
+  const apply = useRef(applyScan);
+  useEffect(() => {
+    apply.current = applyScan;
+  });
+  // Ảnh chờ AI đọc. Ảnh chọn thêm trong lúc AI đang đọc thì xếp hàng đọc tiếp chứ không bỏ qua; mỗi lượt gửi
+  // tối đa MAX_SCAN_IMAGES ảnh, nhiều hơn thì chia thành nhiều lượt.
+  const queue = useRef<ScanSource[]>([]);
+  const busy = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      // Đóng hộp thì không gửi các ảnh còn chờ nữa, để khỏi tốn credit cho kết quả không ai xem.
+      alive.current = false;
+      queue.current = [];
+    };
+  }, []);
+  const [waiting, setWaiting] = useState(0);
+  // Có ảnh AI không thấy thông tin vải (ảnh chụp cận mặt vải, ảnh mờ) trong lần đọc gần nhất.
+  const [unread, setUnread] = useState(false);
+  const runScan = async (sources: ScanSource[], restart = false) => {
+    if (!sources.length) return;
+    queue.current.push(...sources);
+    if (busy.current) {
+      setWaiting(queue.current.length);
+      return;
+    }
+    busy.current = true;
+    setScanning(true);
+    setUnread(false);
+    let read = 0;
+    try {
+      while (alive.current && queue.current.length) {
+        const batch = queue.current.splice(0, MAX_SCAN_IMAGES);
+        setWaiting(queue.current.length);
+        try {
+          const scan = await scanFabric(batch);
+          if (!alive.current) break;
+          apply.current(scan, { more: read > 0, restart: restart && read === 0 });
+          read++;
+        } catch (e) {
+          // Ảnh không phải thẻ màu thì không có gì để điền: ghi nhận rồi đọc tiếp các ảnh còn chờ.
+          if (e instanceof ApiError && e.body.code === "empty") {
+            setUnread(true);
+            continue;
+          }
+          // Lỗi khác (hết credit, sai khoá, mất mạng) thì các lượt sau cũng hỏng: dừng lại.
+          queue.current = [];
+          toast(e instanceof Error ? e.message : "AI chưa đọc được ảnh. Hãy thử lại.", "error");
+        }
+      }
+    } finally {
+      busy.current = false;
+      setScanning(false);
+      setWaiting(0);
+    }
+  };
+  const takeFound = (c: ScanConflict) => {
+    set(c.patch);
+    if (c.patch.costCny !== undefined) setCost(qtyNum(c.patch.costCny));
+    setReport(
+      (r) =>
+        r && { ...r, conflicts: r.conflicts.filter((x) => x !== c), filled: [...r.filled, c.label] },
+    );
+  };
+  const undoScan = () => {
+    if (!undo) return;
+    setForm(undo.form);
+    setCost(undo.cost);
+    setLastScan(undo.scan);
+    setUndo(null);
+    setReport(null);
+  };
+
+  // --- Trùng mã vải ---
+  const typedCode = form.code.trim();
+  const clash = typedCode
+    ? data.products.find((p) => p.id !== product?.id && fold(p.code) === fold(typedCode))
+    : undefined;
+  // Đang thêm vải mới mà mã đã có: chuyển sang sửa mã đó, mang theo ảnh vừa chọn và kết quả AI đã đọc.
+  const carry = !product && (drafts.length > 0 || lastScan !== null);
+  const openClash = () => {
+    if (!clash) return;
+    if (!product && drafts.length)
+      void addPhotos(drafts, (d, ids) => addProductPhotos(d, clash.id, ids));
+    onOpen(clash.id, product ? undefined : (lastScan ?? undefined));
+  };
+
+  // --- Bảng màu của vải ---
+  const problems = colorProblems(data, form.colors);
+  const setColor = (at: number, patch: Partial<FabricColor>) =>
+    setForm((f) => ({
+      ...f,
+      colors: f.colors.map((c, i) => (i === at ? { ...c, ...patch } : c)),
+    }));
   const addColor = (name: string) =>
     setForm((f) =>
-      f.colors.some((c) => fold(c) === fold(name)) ? f : { ...f, colors: [...f.colors, name] },
+      f.colors.some((c) => fold(c.name) === fold(name))
+        ? f
+        : { ...f, colors: [...f.colors, { name, code: "" }] },
     );
+  const fresh = new Set(
+    form.colors
+      .filter((c) => c.hex !== undefined && c.name.trim() && !findColor(data, c.name))
+      .map((c) => fold(c.name.trim())),
+  ).size;
+
+  const photoCount = product ? product.photos.length : drafts.length;
+  const scanAll = () => void runScan(product ? product.photos : drafts, true);
 
   const submit = () => {
     if (seesCost && Number.isNaN(costCny))
       return toast("Giá nhập chưa đúng. Gõ số tệ, ví dụ 25 hoặc 25,5.", "error");
+    if (problems.size)
+      return toast(
+        "Bảng màu còn dòng thiếu tên hoặc bị trùng (viền đỏ). Hãy sửa hoặc bỏ dòng đó rồi lưu.",
+        "error",
+      );
     // Người không thấy giá nhập và nhà cung cấp thì gửi lại thứ đang có (0 và chưa chọn); máy chủ giữ nguyên
     // hai giá trị trong sổ.
     const input = { ...form, costCny: seesCost ? costCny : (product?.costCny ?? 0) };
@@ -347,6 +788,87 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
         </DialogHeader>
 
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+          <section className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <h3 className="text-sm font-medium">Ảnh chi tiết ({photoCount})</h3>
+              <ModeToggle
+                ai={aiMode && ready !== false}
+                disabled={ready === false}
+                onChange={setAiMode}
+              />
+            </div>
+            {product ? (
+              <PhotoGallery
+                className={PHOTO_GRID}
+                title={[product.code, product.fabric].filter(Boolean).join(" · ")}
+                photos={product.photos}
+                onAdd={(d, ids) => addProductPhotos(d, product.id, ids)}
+                onRemove={(d, id) => removeProductPhoto(d, product.id, id)}
+                onPicked={(files) => {
+                  if (aiOn) void runScan(files);
+                }}
+              />
+            ) : (
+              <PhotoDrafts
+                className={PHOTO_GRID}
+                files={drafts}
+                onChange={(files) => {
+                  const added = files.filter((f) => !drafts.includes(f));
+                  setDrafts(files);
+                  if (aiOn && added.length) void runScan(added);
+                }}
+              />
+            )}
+            <p className="text-sm text-muted-foreground">
+              {aiOn &&
+                "Thêm ảnh thẻ màu của nhà cung cấp, AI sẽ đọc rồi điền thông tin vải và bảng màu để bạn xem lại. "}
+              {aiMode &&
+                ready === false &&
+                "AI chưa dùng được vì máy chủ chưa có khoá kie.ai (KIE_API_KEY trong tệp .env). "}
+              {product
+                ? "Ảnh lưu ngay khi thêm hoặc xoá, không cần bấm Lưu."
+                : "Ảnh được lưu khi bấm Thêm vải."}
+            </p>
+            {aiOn &&
+              (scanning ? (
+                <p
+                  role="status"
+                  className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm"
+                >
+                  <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
+                  AI đang đọc ảnh, thường mất 10 đến 40 giây
+                  {waiting > 0 && `, còn ${waiting} ảnh chờ đọc tiếp`}. Bạn vẫn nhập tiếp được.
+                </p>
+              ) : (
+                photoCount > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-10 self-start"
+                    onClick={scanAll}
+                  >
+                    <SparklesIcon />
+                    {report ? "Đọc lại ảnh bằng AI" : "Đọc ảnh bằng AI"}
+                  </Button>
+                )
+              ))}
+            {aiOn && unread && !scanning && (
+              <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
+                Có ảnh AI không thấy thông tin vải, ví dụ ảnh chụp cận mặt vải. Ảnh vẫn được giữ. Nếu đó là thẻ
+                màu, hãy thử ảnh rõ hơn, chụp thẳng thẻ.
+              </p>
+            )}
+            {report && (
+              <ScanSummary
+                report={report}
+                canUndo={undo !== null}
+                onTake={takeFound}
+                onUndo={undoScan}
+                onClose={() => setReport(null)}
+              />
+            )}
+          </section>
+
           <div className="grid gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
             <Field label="Mã vải">
               {(id) => (
@@ -354,6 +876,7 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
                   id={id}
                   autoFocus={!product}
                   placeholder="Ví dụ TB-200"
+                  aria-invalid={clash ? true : undefined}
                   value={form.code}
                   onChange={(e) => set({ code: e.target.value.toUpperCase() })}
                 />
@@ -370,6 +893,23 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
               )}
             </Field>
           </div>
+          {clash && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warning/40 bg-warning-soft px-3 py-2 text-sm"
+            >
+              <span className="min-w-0 flex-1">
+                Mã <b>{clash.code}</b> đã có trong bảng ({clash.fabric || "chưa có tên vải"}) nên
+                chưa lưu được với mã này.{" "}
+                {carry
+                  ? "Đổi sang mã khác, hoặc bổ sung vào mã đã có: ảnh vừa chọn và phần AI đã đọc được mang sang, màu trùng mã không thêm lại."
+                  : "Đổi sang mã khác, hoặc mở mã đã có để sửa."}
+              </span>
+              <Button type="button" variant="outline" className="h-9 bg-card" onClick={openClash}>
+                {carry ? `Bổ sung vào ${clash.code}` : `Mở ${clash.code}`}
+              </Button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)]">
             <Field label="Khổ vải">
               {(id) => (
@@ -476,57 +1016,39 @@ function FabricForm({ product, close }: { product: Product | null; close: () => 
             )}
           </Field>
 
-          {product ? (
-            <Photos product={product} edit />
-          ) : (
-            <section className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">Ảnh chi tiết ({drafts.length})</h3>
-              <PhotoDrafts className={PHOTO_GRID} files={drafts} onChange={setDrafts} />
-              <p className="text-sm text-muted-foreground">Ảnh được lưu khi bấm Thêm vải.</p>
-            </section>
-          )}
-
           <section className="flex flex-col gap-2">
             <h3 className="text-sm font-medium">Bảng màu của vải ({form.colors.length})</h3>
             {form.colors.length === 0 ? (
               <p className="rounded-xl border border-dashed px-4 py-5 text-center text-muted-foreground">
-                Chưa có màu nào. Tìm và chọn màu ở ô bên dưới.
+                Chưa có màu nào. Tìm và chọn màu ở ô bên dưới
+                {aiOn && ", hoặc thêm ảnh thẻ màu ở trên để AI điền"}.
               </p>
             ) : (
-              <ul className="flex flex-wrap gap-2">
-                {form.colors.map((name) => {
-                  const listed = findColor(data, name);
-                  const left = product ? colorStock(data, product, name) : 0;
-                  return (
-                    <li
-                      key={name}
-                      className="flex items-center gap-2 rounded-lg border bg-card py-1 pr-1 pl-2.5"
-                    >
-                      <Swatch hex={listed?.hex ?? GRAY} className="size-5" />
-                      {listed && (
-                        <span className="text-muted-foreground tabular-nums">
-                          {colorCode(listed)}
-                        </span>
-                      )}
-                      <span className="font-medium">{listed?.name ?? name}</span>
-                      {left > 0 && <span className="text-sm text-primary">kho {left} cây</span>}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="size-8"
-                        aria-label={`Bỏ màu ${name} khỏi bảng màu`}
-                        onClick={() => set({ colors: form.colors.filter((c) => c !== name) })}
-                      >
-                        <XIcon />
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Ô Mã là mã màu riêng của vải này, thường là số in trên thẻ màu (01, 02…). Trong một
+                  mã vải, mỗi mã chỉ dùng cho một màu.
+                  {fresh > 0 && ` ${fresh} màu mới sẽ được thêm vào Bảng màu chung khi lưu.`}
+                </p>
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {form.colors.map((c, i) => (
+                    <ColorRow
+                      // Dòng không có mã riêng; các ô trong dòng đều lấy giá trị từ form nên dùng vị trí làm khoá.
+                      key={i}
+                      color={c}
+                      listed={findColor(data, c.name)}
+                      stock={product ? colorStock(data, product, c.name) : 0}
+                      problem={problems.get(i)}
+                      onChange={(patch) => setColor(i, patch)}
+                      onRemove={() => set({ colors: form.colors.filter((_, at) => at !== i) })}
+                    />
+                  ))}
+                </ul>
+              </>
             )}
             <ColorPicker
               up
-              skip={form.colors}
+              skip={form.colors.map((c) => c.name)}
               placeholder="Thêm màu: gõ tên hoặc mã màu, ví dụ Trắng hay 12"
               onPick={(c) => addColor(c.name)}
               onCreate={(name) => setEditing({ key: ++editKey, id: null, name })}

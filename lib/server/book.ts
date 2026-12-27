@@ -75,13 +75,25 @@ const TABLES: Table[] = [
   {
     key: "suppliers",
     table: "suppliers",
-    cols: [col("id", INT), col("name", TXT), col("phone", TXT), col("note", TXT)],
+    cols: [col("id", INT), col("name", TXT), col("phone", TXT), col("note", TXT), col("kind", TXT)],
     children: [],
   },
   {
     key: "labels",
     table: "labels",
     cols: [col("id", INT), col("name", TXT), col("hex", TXT)],
+    children: [],
+  },
+  {
+    key: "branches",
+    table: "branches",
+    cols: [col("id", INT), col("name", TXT)],
+    children: [],
+  },
+  {
+    key: "warehouses",
+    table: "warehouses",
+    cols: [col("id", INT), col("name", TXT), col("branch_id", INT)],
     children: [],
   },
   {
@@ -108,7 +120,11 @@ const TABLES: Table[] = [
       col("photos", TXTS),
     ],
     children: [
-      list("product_colors", "product_id", "colors", [col("name", TXT), col("hex", TXT)]),
+      list("product_colors", "product_id", "colors", [
+        col("name", TXT),
+        col("hex", TXT),
+        col("code", TXT),
+      ]),
       list("product_prices", "product_id", "prices", [
         col("at", TS),
         col("price", DBL),
@@ -130,6 +146,7 @@ const TABLES: Table[] = [
       col("slip_id", INT),
       col("order_id", INT),
       col("cost", DBL),
+      col("warehouse_id", INT),
     ],
     children: [],
   },
@@ -143,6 +160,7 @@ const TABLES: Table[] = [
       col("date", DATE),
       col("total", DBL),
       col("order_id", INT),
+      col("warehouse_id", INT),
     ],
     children: [
       {
@@ -222,6 +240,7 @@ const TABLES: Table[] = [
       col("rolls", INT),
       col("kg", DBL),
       col("note", TXT),
+      col("warehouse_id", INT),
     ],
     children: [],
   },
@@ -244,6 +263,9 @@ const TABLES: Table[] = [
       col("fx_rate", DBL),
       col("fx_final", BOOL),
       col("other_cost", DBL),
+      col("branch_id", INT),
+      col("carrier_id", INT),
+      col("split_from", INT),
     ],
     children: [
       list("order_lines", "order_id", "lines", [
@@ -256,6 +278,7 @@ const TABLES: Table[] = [
         col("cost_cny", DBL),
         col("per", TXT),
         col("actual", DBL),
+        col("ship_cny", DBL),
       ]),
       {
         table: "order_labels",
@@ -380,26 +403,46 @@ const upsertSql = (table: string, cols: Col[]) =>
 const OPTIONAL: Record<string, string[]> = {
   order_log: ["author_id", "mentions"],
   products: ["supplier_id"],
+  product_colors: ["code"],
   docs: ["author_id", "viewers", "edit_roles", "editors"],
+  // Kho và chi nhánh (migration 0019)
+  rolls: ["warehouse_id"],
+  slips: ["warehouse_id"],
+  imports: ["warehouse_id"],
+  // Chi nhánh (0019), đơn vị vận chuyển (0020) và đơn gốc của đơn tách (0021)
+  orders: ["branch_id", "carrier_id", "split_from"],
+  // Cước vận chuyển theo mã vải và công nợ vận chuyển (migration 0020)
+  suppliers: ["kind"],
+  order_lines: ["ship_cny"],
 };
+/**
+ * Bảng thêm ở migration về sau (kho và chi nhánh, migration 0019). Chưa có bảng thì danh sách đó đọc ra rỗng,
+ * ứng dụng chạy như chỉ có một kho, một chi nhánh; còn ghi vào thì báo cần chạy migration. Trong tập "thiếu",
+ * bảng chưa có được ghi là "bảng.*".
+ */
+const OPTIONAL_TABLES = ["branches", "warehouses"];
 const RECHECK_MS = 60_000;
 let missing: { at: number; cols: Set<string> } | null = null;
 
-/** Những cột trong `OPTIONAL` mà cơ sở dữ liệu chưa có, dạng "bảng.cột". */
+const noTable = (table: string) => `${table}.*`;
+
+/** Những cột trong `OPTIONAL` mà cơ sở dữ liệu chưa có, dạng "bảng.cột"; bảng chưa có thì là "bảng.*". */
 async function missingCols(db: PoolClient): Promise<Set<string>> {
   // Đã đủ cột thì không hỏi lại. Còn thiếu thì mỗi phút hỏi lại một lần, để nhận ra lúc vừa migrate xong.
   if (missing && (!missing.cols.size || Date.now() - missing.at < RECHECK_MS)) return missing.cols;
   const { rows } = await db.query(
     `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [Object.keys(OPTIONAL)],
+    [[...Object.keys(OPTIONAL), ...OPTIONAL_TABLES]],
   );
   const have = new Set(rows.map((r: Row) => `${r.table_name}.${r.column_name}`));
-  const cols = new Set(
-    Object.entries(OPTIONAL)
+  const tables = new Set(rows.map((r: Row) => r.table_name as string));
+  const cols = new Set([
+    ...Object.entries(OPTIONAL)
       .flatMap(([table, list]) => list.map((c) => `${table}.${c}`))
       .filter((key) => !have.has(key)),
-  );
+    ...OPTIONAL_TABLES.filter((t) => !tables.has(t)).map(noTable),
+  ]);
   missing = { at: Date.now(), cols };
   return cols;
 }
@@ -428,6 +471,7 @@ const live = (table: string, cols: Col[], gone: Set<string>) =>
 
 async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
   const gone = await missingCols(db);
+  if (gone.has(noTable(t.table))) return [];
   const cols = live(t.table, t.cols, gone);
   const roots: Row[] = (
     await db.query(`SELECT ${cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
@@ -511,11 +555,17 @@ export const replacesBook = (meta: Commit["meta"], now: Pick<CurrentMeta, "sampl
 export async function currentRolls(ids: number[]): Promise<Map<number, Row>> {
   if (!ids.length) return new Map();
   const t = TABLES.find((x) => x.key === "rolls")!;
-  const { rows } = await pool().query(
-    `SELECT ${t.cols.map(pick).join(", ")} FROM rolls WHERE id = ANY($1::int[])`,
-    [ids],
-  );
-  return new Map(rows.map((r: Row) => [r.id as number, r]));
+  const db = await pool().connect();
+  try {
+    const cols = live(t.table, t.cols, await missingCols(db));
+    const { rows } = await db.query(
+      `SELECT ${cols.map(pick).join(", ")} FROM rolls WHERE id = ANY($1::int[])`,
+      [ids],
+    );
+    return new Map(rows.map((r: Row) => [r.id as number, r]));
+  } finally {
+    db.release();
+  }
 }
 
 /** Phiên bản hiện tại của sổ; 0 nếu chưa có sổ nào. */
@@ -576,8 +626,8 @@ export async function loadBook(
   );
 }
 
-/** Các bảng đủ để tính doanh số và lãi của đơn (lib/profit.ts). */
-const SALES_TABLES = ["orders", "rolls", "products"];
+/** Các bảng đủ để tính doanh số và lãi của đơn (lib/profit.ts), kèm kho và chi nhánh để chia số theo nơi. */
+const SALES_TABLES = ["orders", "rolls", "products", "branches", "warehouses"];
 
 /**
  * Phần sổ đủ để tính doanh số và lãi của mọi đơn: đơn đặt hàng, cây vải, mã vải và thông tin cơ sở.
@@ -661,6 +711,35 @@ async function keepPrivate(db: PoolClient, upsert: Row[], always: boolean, gone:
   }
 }
 
+/**
+ * Mã màu riêng của từng vải (migration 0018). Màu gửi lên mà không có trường `code` (bản trình duyệt mở từ trước
+ * khi có mã này, hoặc nghiệp vụ không đụng tới mã như nhập kho, đổi tên màu) thì giữ mã đang có trong sổ của màu
+ * cùng tên. Muốn bỏ mã thì gửi chuỗi rỗng. Chuỗi rỗng được lưu thành NULL.
+ */
+async function keepColorCodes(db: PoolClient, upsert: Row[], gone: Set<string>) {
+  const colorsOf = (e: Row): Row[] => (Array.isArray(e.colors) ? e.colors : []);
+  const blind = upsert.filter((e) => colorsOf(e).some((c) => c.code === undefined));
+  if (blind.length && !gone.has("product_colors.code")) {
+    const saved = await db.query(
+      `SELECT product_id, lower(btrim(name)) AS name, code FROM product_colors
+        WHERE product_id = ANY($1::int[]) AND btrim(code) <> ''`,
+      [blind.map((e) => e.id)],
+    );
+    const old = new Map<string, string>(saved.rows.map((r: Row) => [`${r.product_id}:${r.name}`, r.code]));
+    for (const e of blind) {
+      // Mã đã có màu khác trong lần lưu này dùng thì không lấy lại, để hai màu không trùng mã.
+      const taken = new Set(colorsOf(e).map((c) => String(c.code ?? "").trim().toUpperCase()));
+      for (const c of colorsOf(e)) {
+        if (c.code !== undefined) continue;
+        const was = old.get(`${e.id}:${String(c.name).trim().toLowerCase()}`);
+        if (was && !taken.has(was.trim().toUpperCase())) c.code = was;
+      }
+    }
+  }
+  for (const e of upsert)
+    for (const c of colorsOf(e)) c.code = (typeof c.code === "string" && c.code.trim()) || null;
+}
+
 const DOC_ACCESS = [col("author_id", INT), col("viewers", INTS), col("edit_roles", TXTS), col("editors", INTS)];
 
 /**
@@ -680,6 +759,104 @@ async function keepDocAccess(db: PoolClient, upsert: Row[], gone: Set<string>) {
   for (const e of blind)
     for (const c of DOC_ACCESS)
       if (e[c.k] === undefined) e[c.k] = old.get(e.id)?.[c.k] ?? (c.k === "authorId" ? null : []);
+}
+
+/** Trường kho hoặc chi nhánh của từng bảng (migration 0019). */
+const PLACE: Record<string, Col> = {
+  rolls: col("warehouse_id", INT),
+  slips: col("warehouse_id", INT),
+  imports: col("warehouse_id", INT),
+  orders: col("branch_id", INT),
+};
+
+/**
+ * Bản trình duyệt mở từ trước khi có kho và chi nhánh không gửi các trường này. Thiếu thì giữ giá trị đang có
+ * trong sổ, để lần lưu đó không xoá mất kho của cây hay chi nhánh của đơn; dòng mới thì để trống, tức là thuộc kho,
+ * chi nhánh mặc định (xem lib/places.ts).
+ */
+async function keepPlace(db: PoolClient, t: Table, upsert: Row[], gone: Set<string>) {
+  const c = PLACE[t.key];
+  const blind = c ? upsert.filter((e) => e[c.k] === undefined) : [];
+  if (!blind.length) return;
+  const saved = gone.has(`${t.table}.${c.c}`)
+    ? { rows: [] }
+    : await db.query(`SELECT id, ${q(c.c)} AS place FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [
+        blind.map((e) => e.id),
+      ]);
+  const old = new Map<number, number | null>(saved.rows.map((r: Row) => [r.id, r.place]));
+  for (const e of blind) e[c.k] = old.get(e.id) ?? null;
+}
+
+const sameText = (x: unknown) => String(x ?? "").trim().toLowerCase();
+
+/**
+ * Loại nhà cung cấp, đơn vị vận chuyển của đơn và cước vận chuyển của từng dòng (migration 0020). Bản trình duyệt
+ * mở từ trước khi có các trường này không gửi chúng. Thiếu trường nào thì giữ giá trị đang có trong sổ, để lần lưu
+ * đó (vd. nhân viên sửa ghi chú đơn) không xoá mất cước kế toán vừa chốt; dòng mới thì chưa có cước.
+ */
+async function keepShipping(db: PoolClient, t: Table, upsert: Row[], gone: Set<string>) {
+  if (t.key === "suppliers") {
+    const blind = upsert.filter((e) => e.kind == null);
+    if (!blind.length) return;
+    const saved = gone.has("suppliers.kind")
+      ? { rows: [] }
+      : await db.query("SELECT id, kind FROM suppliers WHERE id = ANY($1::int[])", [blind.map((e) => e.id)]);
+    const old = new Map<number, string>(saved.rows.map((r: Row) => [r.id, r.kind]));
+    for (const e of blind) e.kind = old.get(e.id) ?? "fabric";
+    return;
+  }
+  if (t.key !== "orders") return;
+  const linesOf = (e: Row): Row[] => (Array.isArray(e.lines) ? e.lines : []);
+  const blind = upsert.filter(
+    (e) => e.carrierId === undefined || linesOf(e).some((l) => l.shipCny == null),
+  );
+  if (!blind.length) return;
+  const ids = blind.map((e) => e.id);
+  const carriers = gone.has("orders.carrier_id")
+    ? []
+    : (await db.query("SELECT id, carrier_id FROM orders WHERE id = ANY($1::int[])", [ids])).rows;
+  const rates = gone.has("order_lines.ship_cny")
+    ? []
+    : (
+        await db.query(
+          `SELECT order_id, position, product, ship_cny FROM order_lines
+            WHERE order_id = ANY($1::int[]) AND ship_cny > 0 ORDER BY order_id, position`,
+          [ids],
+        )
+      ).rows;
+  const carrierOf = new Map<number, number | null>(carriers.map((r: Row) => [r.id, r.carrier_id]));
+  for (const e of blind) {
+    if (e.carrierId === undefined) e.carrierId = carrierOf.get(e.id) ?? null;
+    const mine = rates.filter((r: Row) => r.order_id === e.id);
+    linesOf(e).forEach((l, i) => {
+      if (l.shipCny != null) return;
+      // Cước ghi theo mã vải: lấy của dòng cùng vị trí nếu vẫn là mã đó, không thì của dòng bất kỳ cùng mã.
+      const code = sameText(l.product);
+      const same =
+        mine.find((r: Row) => r.position === i && sameText(r.product) === code) ??
+        mine.find((r: Row) => sameText(r.product) === code);
+      l.shipCny = same?.ship_cny ?? 0;
+    });
+  }
+}
+
+/**
+ * Đơn gốc của đơn tách (migration 0021). Bản trình duyệt mở từ trước khi có tách đơn không gửi trường này: giữ giá
+ * trị đang có trong sổ, để lần lưu đó (vd. kéo đơn sang cột khác) không cắt mất liên kết giữa đơn tách và đơn gốc.
+ */
+async function keepSplit(db: PoolClient, t: Table, upsert: Row[], gone: Set<string>) {
+  if (t.key !== "orders") return;
+  const blind = upsert.filter((e) => e.splitFrom === undefined);
+  if (!blind.length) return;
+  const saved = gone.has("orders.split_from")
+    ? []
+    : (
+        await db.query("SELECT id, split_from FROM orders WHERE id = ANY($1::int[])", [
+          blind.map((e) => e.id),
+        ])
+      ).rows;
+  const old = new Map<number, number | null>(saved.map((r: Row) => [r.id, r.split_from]));
+  for (const e of blind) e.splitFrom = old.get(e.id) ?? null;
 }
 
 /**
@@ -722,12 +899,26 @@ export async function commitBook(
       const change = (tables as Record<string, Change | undefined>)[t.key];
       if (!change) continue;
       const upsert = change.upsert as Row[];
+      if (gone.has(noTable(t.table))) {
+        if (!upsert.length && !change.remove.length) continue;
+        throw new HttpError(
+          503,
+          'Cơ sở dữ liệu chưa được cập nhật lên bản mới nên chưa lưu được kho và chi nhánh. Hãy chạy "npm run db:migrate". Đừng tải lại trang trước khi chạy xong, thay đổi chưa lưu đang giữ trên màn hình.',
+          { code: "migrate" },
+        );
+      }
       // Xoá dòng cha thì dòng con đi theo (ON DELETE CASCADE).
       if (change.remove.length)
         await db.query(`DELETE FROM ${q(t.table)} WHERE id = ANY($1::int[])`, [change.remove]);
       if (!upsert.length) continue;
-      if (t.key === "products") await keepPrivate(db, upsert, keepFabricCost, gone);
+      if (t.key === "products") {
+        await keepPrivate(db, upsert, keepFabricCost, gone);
+        await keepColorCodes(db, upsert, gone);
+      }
       if (t.key === "docs") await keepDocAccess(db, upsert, gone);
+      await keepPlace(db, t, upsert, gone);
+      await keepShipping(db, t, upsert, gone);
+      await keepSplit(db, t, upsert, gone);
       const own = live(t.table, t.cols, gone);
       await db.query(upsertSql(t.table, own), [JSON.stringify(upsert.map((e) => toRow(own, e)))]);
       // Phần con của dòng đã sửa được ghi lại từ đầu.

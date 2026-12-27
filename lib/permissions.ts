@@ -84,7 +84,7 @@ export const SECTIONS: SectionInfo[] = [
     key: "debt",
     label: "Công nợ",
     href: "/cong-no",
-    hint: "Thu tiền khách, nhận trả hàng.",
+    hint: "Thu tiền khách, nhận trả hàng. Hai phần Nhà cung cấp và Vận chuyển trong trang này theo quyền của mục Nhà cung cấp.",
     editable: true,
   },
   {
@@ -105,7 +105,7 @@ export const SECTIONS: SectionInfo[] = [
     key: "suppliers",
     label: "Nhà cung cấp",
     href: "/nha-cung-cap",
-    hint: "Thêm, sửa nhà cung cấp, trả tiền nhà cung cấp.",
+    hint: "Thêm, sửa nhà cung cấp và đơn vị vận chuyển; chốt giá nhập, cước vận chuyển của đơn; trả tiền vải và trả cước.",
     editable: true,
   },
   {
@@ -266,10 +266,13 @@ export const WRITES: Partial<Record<Section, Collection[]>> = {
   import: ["imports", "rolls", "products"],
   debt: ["receipts", "returns", "rolls"],
   customers: ["customers", "orders"],
-  // Chốt giá nhập, tỷ giá và nhà cung cấp là ghi vào đơn hàng.
+  // Chốt giá nhập, cước vận chuyển, tỷ giá và nhà cung cấp là ghi vào đơn hàng. Đơn vị vận chuyển nằm chung bảng
+  // suppliers, phiếu trả cước nằm chung bảng payments.
   suppliers: ["suppliers", "payments", "orders"],
   // Đổi tên màu thì đổi theo ở mọi nơi đang dùng tên đó; đổi mã vải thì các dòng đơn ghi mã đó đổi theo.
   colors: ["palette", "products", "rolls", "slips", "returns", "orders"],
+  // Danh sách kho và chi nhánh khai báo ở Cài đặt.
+  settings: ["branches", "warehouses"],
 };
 
 /** Mục "chủ" của mỗi bảng, để câu báo lỗi nói rõ cần quyền gì. */
@@ -287,13 +290,16 @@ const HOME: Record<Collection, Section> = {
   imports: "import",
   slips: "export",
   docs: "docs",
+  branches: "settings",
+  warehouses: "settings",
 };
 
 /**
  * Bảng cây vải bị năm mục cùng ghi, nên kiểm thêm theo kiểu thay đổi trên từng cây:
- * thêm cây mới, xoá cây, sửa ký/lô (cân lại), gắn hoặc gỡ phiếu xuất, giữ hoặc nhả cho đơn, đổi trường khác.
+ * thêm cây mới, xoá cây, sửa ký/lô (cân lại), gắn hoặc gỡ phiếu xuất, giữ hoặc nhả cho đơn, chuyển kho,
+ * đổi trường khác.
  */
-export type RollChange = "add" | "remove" | "weigh" | "ship" | "hold" | "other";
+export type RollChange = "add" | "remove" | "weigh" | "ship" | "hold" | "move" | "other";
 
 /** Mục nào được làm kiểu thay đổi cây nào (đối chiếu với các nghiệp vụ trong lib/actions.ts, lib/orders.ts). */
 export const ROLL_WRITES: Record<RollChange, Section[]> = {
@@ -302,6 +308,7 @@ export const ROLL_WRITES: Record<RollChange, Section[]> = {
   weigh: ["stock"], // cân lại, sửa mẻ nhuộm
   ship: ["export", "debt"], // xuất cho khách; khách trả cây về kho
   hold: ["orders", "export"], // giữ cây cho đơn, nhả khi đơn xong
+  move: ["stock"], // chuyển cây sang kho khác
   other: ["stock", "colors"], // đổi tên màu thì cây mang màu đó đổi theo
 };
 
@@ -311,6 +318,7 @@ const ROLL_LABEL: Record<RollChange, string> = {
   weigh: "sửa số ký, mẻ nhuộm",
   ship: "xuất hoặc nhận trả cây",
   hold: "giữ cây cho đơn",
+  move: "chuyển cây sang kho khác",
   other: "sửa thông tin cây",
 };
 
@@ -345,7 +353,9 @@ export function rollChanges(
             ? "ship"
             : k === "orderId"
               ? "hold"
-              : "other",
+              : k === "warehouseId"
+                ? "move"
+                : "other",
       );
     }
   }

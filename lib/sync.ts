@@ -20,6 +20,8 @@ export const COLLECTIONS = [
   "orders",
   "payments",
   "docs",
+  "branches",
+  "warehouses",
 ] as const;
 
 export type Collection = (typeof COLLECTIONS)[number];
