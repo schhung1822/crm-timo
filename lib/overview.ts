@@ -9,7 +9,7 @@ import {
   orderTotal,
   STAGES,
 } from "./orders";
-import { balanceOf, canTake, daysSince } from "./queries";
+import { balanceOf, canTake, daysSince, type OwnDebts } from "./queries";
 import type { Data, Order, Stage } from "./types";
 
 /** Số liệu của trang Tổng quan. Chỉ tính toán, không đụng giao diện, để kiểm tra riêng được. */
@@ -80,9 +80,11 @@ export function monthPace(d: Data, now = today()) {
 export const changePct = (now: number, before: number) =>
   before > 0 ? Math.round(((now - before) / before) * 100) : null;
 
-/** Tổng tiền khách đang nợ và số khách còn nợ. */
-export function receivable(d: Data) {
-  const owed = d.customers.map((c) => balanceOf(d, c)).filter((b) => b > 0);
+/** Tổng tiền khách đang nợ và số khách còn nợ; có `own` thì chỉ tính phần nợ của các đơn mình phụ trách. */
+export function receivable(d: Data, own: OwnDebts | null = null) {
+  const owed = (
+    own ? [...own.values()].map((x) => x.left) : d.customers.map((c) => balanceOf(d, c))
+  ).filter((b) => b > 0);
   return { total: owed.reduce((n, b) => n + b, 0), customers: owed.length };
 }
 

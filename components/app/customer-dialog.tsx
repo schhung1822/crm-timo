@@ -23,7 +23,7 @@ import type { Customer } from "@/lib/types";
 import { Confirm, DetailDialog, Empty, Figures, goldButton, useLast } from "./bits";
 import { CustomerFormDialog } from "./customer-form";
 import { DocumentDialog, type DocRef } from "./documents";
-import { useCanEdit, useHasEdit } from "./access";
+import { useCanEdit, useHasEdit, useOwnDebts } from "./access";
 import { ReceiptDialog } from "./payment-dialogs";
 import { ReturnDialog } from "./return-dialog";
 import { useImageFile } from "./use-image-file";
@@ -61,6 +61,10 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
   const hasOrders = data.orders.some((o) => o.customerId === customer.id);
   const { bought, paid, returned, balance, ...summary } = summaryOf(data, customer);
   const entries = summary.entries.toReversed();
+  // Người chỉ thấy đơn của mình: khách không còn công nợ với đơn của họ thì ẩn tiền nợ và sổ nợ.
+  const own = useOwnDebts();
+  const seesDebt = !own || own.has(customer.id);
+  const left = own?.get(customer.id)?.left ?? 0;
   const statement = useImageFile(
     "cong-no.png",
     `${customer.id}-${customer.name}-${entries.length}-${balance}`,
@@ -88,20 +92,29 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
       </DialogHeader>
 
       <div className="flex flex-wrap items-end justify-between gap-4 border-y bg-muted/50 px-4 py-4">
-        <div>
-          <p className="text-muted-foreground">{balance < 0 ? "Khách trả trước" : "Đang nợ"}</p>
-          <p className="text-2xl font-semibold">{money(Math.abs(balance))}</p>
-        </div>
+        {seesDebt ? (
+          <div>
+            <p className="text-muted-foreground">{balance < 0 ? "Khách trả trước" : "Đang nợ"}</p>
+            <p className="text-2xl font-semibold">{money(Math.abs(balance))}</p>
+            {left > 0 && left !== balance && (
+              <p className="text-muted-foreground">Riêng đơn của bạn: {money(left)}</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-muted-foreground">Khách này không có công nợ với đơn của bạn.</p>
+        )}
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="lg"
-            variant="outline"
-            disabled={!statement}
-            onClick={() => statement && void shareFile(statement, ZALO)}
-          >
-            <BrandIcon app={ZALO} className="size-5 rounded-md" />
-            Gửi công nợ
-          </Button>
+          {seesDebt && (
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={!statement}
+              onClick={() => statement && void shareFile(statement, ZALO)}
+            >
+              <BrandIcon app={ZALO} className="size-5 rounded-md" />
+              Gửi công nợ
+            </Button>
+          )}
           {can("debt") && (
             <>
               <Button size="lg" variant="outline" onClick={() => setModal("return")}>
@@ -116,21 +129,29 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
       </div>
 
       <div className="min-h-0 overflow-y-auto">
-        <Figures
-          className="mx-4 mt-4"
-          items={[
-            { label: "Nợ đầu kỳ", value: money(customer.opening) },
-            { label: "Đã mua", value: money(bought), note: `${slips.length} phiếu` },
-            { label: "Đã trả tiền", value: money(paid) },
-            { label: "Đã trả hàng", value: money(returned) },
-          ]}
-        />
+        {seesDebt && (
+          <Figures
+            className="mx-4 mt-4"
+            items={[
+              { label: "Nợ đầu kỳ", value: money(customer.opening) },
+              { label: "Đã mua", value: money(bought), note: `${slips.length} phiếu` },
+              { label: "Đã trả tiền", value: money(paid) },
+              { label: "Đã trả hàng", value: money(returned) },
+            ]}
+          />
+        )}
 
-        <Tabs defaultValue="ledger" className="p-4">
+        <Tabs
+          key={seesDebt ? "debt" : "plain"}
+          defaultValue={seesDebt ? "ledger" : seesOrders ? "orders" : "goods"}
+          className="p-4"
+        >
           <TabsList className="group-data-horizontal/tabs:h-9">
-            <TabsTrigger value="ledger" className="px-3">
-              Sổ nợ
-            </TabsTrigger>
+            {seesDebt && (
+              <TabsTrigger value="ledger" className="px-3">
+                Sổ nợ
+              </TabsTrigger>
+            )}
             {seesOrders && (
               <TabsTrigger value="orders" className="px-3">
                 Đơn đặt hàng
@@ -303,8 +324,12 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
               </dd>
               <dt>Địa chỉ</dt>
               <dd>{customer.address || "Chưa có"}</dd>
-              <dt>Nợ đầu kỳ</dt>
-              <dd>{money(customer.opening)}</dd>
+              {seesDebt && (
+                <>
+                  <dt>Nợ đầu kỳ</dt>
+                  <dd>{money(customer.opening)}</dd>
+                </>
+              )}
               <dt>Ghi chú</dt>
               <dd>{customer.note || "Không có"}</dd>
             </dl>

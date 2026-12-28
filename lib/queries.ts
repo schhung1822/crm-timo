@@ -281,13 +281,76 @@ export const daysSince = (iso: string) =>
 /** Nợ lâu hơn ngần này ngày thì đưa vào danh sách nhắc. */
 export const LATE_DAYS = 30;
 
-/** Khách còn khoản nợ quá hạn, khoản cũ nhất đứng trước. */
-export function lateCustomers(d: Data) {
+/** Công nợ của một khách, chỉ tính phần thuộc các đơn trong sổ người xem. */
+export type OwnDebt = {
+  /** Tiền hàng đã xuất của các đơn đó mà khách chưa trả */
+  left: number;
+  /** Tiền cọc của những đơn chưa xuất hàng */
+  deposit: number;
+  /** Ngày xuất cũ nhất còn nợ; null = không còn nợ */
+  since: string | null;
+};
+/** Mã khách → công nợ với đơn của mình; khách không còn gì với đơn của mình thì không có mặt. */
+export type OwnDebts = Map<number, OwnDebt>;
+
+/**
+ * Công nợ gắn với các đơn trong `d.orders`, dùng cho nhân viên chỉ được thấy đơn của mình (máy chủ chỉ gửi những đơn
+ * họ phụ trách). Tiền thu ghi cho đơn nào thì trừ vào đơn đó trước; tiền thu chung, giảm tiền và phần trả dư trừ dần
+ * vào khoản nợ cũ nhất của khách, giống cách tính nợ quá hạn (`owedSince`).
+ */
+export function ownDebts(d: Data): OwnDebts {
+  const own = new Set(d.orders.map((o) => o.id));
+  const mine = (id: number | null) => id !== null && own.has(id);
+  const out: OwnDebts = new Map();
+  const related = new Set(
+    [...d.slips, ...d.receipts].filter((x) => mine(x.orderId)).map((x) => x.customerId),
+  );
+  for (const c of d.customers) {
+    if (!related.has(c.id)) continue;
+    const debts = d.slips
+      .filter((s) => s.customerId === c.id)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+      .map((s) => ({ slipId: s.id as number | null, orderId: s.orderId, date: s.date, left: s.total }));
+    if (c.opening > 0) debts.unshift({ slipId: null, orderId: null, date: "", left: c.opening });
+    let pool = Math.max(0, -c.opening);
+    let deposit = 0;
+    /** Trừ `amount` vào các khoản nợ theo thứ tự, trả về phần còn dư. */
+    const settle = (list: typeof debts, amount: number) => {
+      for (const x of list) {
+        const cut = Math.min(x.left, amount);
+        x.left -= cut;
+        amount -= cut;
+      }
+      return amount;
+    };
+    for (const r of d.returns)
+      if (r.customerId === c.id)
+        pool += settle(r.slipId === null ? [] : debts.filter((x) => x.slipId === r.slipId), r.amount);
+    for (const r of d.receipts) {
+      if (r.customerId !== c.id) continue;
+      const of = r.orderId === null ? [] : debts.filter((x) => x.orderId === r.orderId);
+      // Đơn chưa xuất hàng thì tiền thu là tiền cọc, còn giữ cho đơn đó chứ chưa trừ vào khoản nợ khác.
+      if (r.orderId !== null && !of.length) deposit += mine(r.orderId) ? r.amount : 0;
+      else pool += settle(of, r.amount);
+    }
+    settle(debts, pool);
+    const open = debts.filter((x) => mine(x.orderId) && x.left > 0);
+    const left = open.reduce((n, x) => n + x.left, 0);
+    if (left > 0 || deposit > 0) out.set(c.id, { left, deposit, since: open[0]?.date ?? null });
+  }
+  return out;
+}
+
+/**
+ * Khách còn khoản nợ quá hạn, khoản cũ nhất đứng trước. Có `own` (người chỉ thấy đơn của mình) thì chỉ tính phần nợ
+ * của các đơn đó.
+ */
+export function lateCustomers(d: Data, own: OwnDebts | null = null) {
   return d.customers
     .map((customer) => ({
       customer,
-      balance: balanceOf(d, customer),
-      since: owedSince(d, customer),
+      balance: own ? (own.get(customer.id)?.left ?? 0) : balanceOf(d, customer),
+      since: own ? (own.get(customer.id)?.since ?? null) : owedSince(d, customer),
     }))
     .filter(
       (r): r is typeof r & { since: string } =>

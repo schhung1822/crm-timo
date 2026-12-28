@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { ClipboardListIcon, PackageIcon, PlusIcon, UserRoundIcon } from "lucide-react";
+import { useOwnDebts } from "@/components/app/access";
 import { Confirm, Field, MoneyInput, Picker, TextInput, useLast } from "@/components/app/bits";
 import {
   findDuplicate,
@@ -242,6 +243,8 @@ function OrderForm({
   }, [data]);
   const customer = data.customers.find((c) => c.id === form.customerId);
   const owed = customer ? balanceOf(data, customer) : 0;
+  const own = useOwnDebts();
+  const seesOwed = !!customer && (!own || own.has(customer.id));
   const customers: PartyOption[] = data.customers.map((c) => ({ ...c, detail: c.address }));
   const nc = form.newCustomer;
   // Khách "mới" thật ra đã có: báo ngay để chọn lại, khỏi tạo hai hồ sơ cho một người.
@@ -383,13 +386,15 @@ function OrderForm({
                   <span className="font-semibold text-sky-900">
                     {customer.phone || "Chưa có số điện thoại"}
                   </span>
-                  <Chip tone={owed > 0 ? "due" : "good"}>
-                    {owed > 0
-                      ? `Đang nợ ${money(owed)}`
-                      : owed < 0
-                        ? `Trả trước ${money(-owed)}`
-                        : "Không nợ"}
-                  </Chip>
+                  {seesOwed && (
+                    <Chip tone={owed > 0 ? "due" : "good"}>
+                      {owed > 0
+                        ? `Đang nợ ${money(owed)}`
+                        : owed < 0
+                          ? `Trả trước ${money(-owed)}`
+                          : "Không nợ"}
+                    </Chip>
+                  )}
                 </p>
                 <p>{customer.address || "Chưa có địa chỉ"}</p>
               </div>

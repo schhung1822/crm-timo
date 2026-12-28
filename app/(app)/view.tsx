@@ -28,7 +28,7 @@ import {
   WalletIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useCanSee, useHasEdit } from "@/components/app/access";
+import { useCanSee, useHasEdit, useOwnDebts } from "@/components/app/access";
 import { PageTitle, Swatch, goldButton } from "@/components/app/bits";
 import { PaceChart, SegmentBar } from "@/components/app/charts";
 import { CustomerDialog, useCustomerDialog } from "@/components/app/customer-dialog";
@@ -84,8 +84,9 @@ export function OverviewView() {
   const [clock] = useState(() => Date.now());
 
   const pace = monthPace(data, now);
-  const debt = receivable(data);
-  const late = lateCustomers(data);
+  const own = useOwnDebts();
+  const debt = receivable(data, own);
+  const late = lateCustomers(data, own);
   const lateTotal = late.reduce((n, r) => n + r.balance, 0);
   const flow = pipeline(data);
   const toShip = ordersToShip(data);
@@ -150,7 +151,7 @@ export function OverviewView() {
     sees("debt") && (
       <Tile
         key="debt"
-        label="Khách đang nợ"
+        label={own ? "Khách nợ đơn của bạn" : "Khách đang nợ"}
         href="/cong-no"
         icon={WalletIcon}
         value={<Amount value={debt.total} />}

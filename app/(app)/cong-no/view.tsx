@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { cn } from "cn";
-import { ReadOnlyContext, useCanSee } from "@/components/app/access";
+import { UserRoundIcon } from "lucide-react";
+import { ReadOnlyContext, useCanSee, useOwnDebts } from "@/components/app/access";
 import { Empty, Figures, PageTitle, SearchInput } from "@/components/app/bits";
 import { CustomerDialog, useCustomerDialog } from "@/components/app/customer-dialog";
 import { PayablesList } from "@/components/app/payables";
@@ -95,29 +96,58 @@ export function DebtView() {
   );
 }
 
-/** Khách còn nợ hoặc trả trước, nợ nhiều nhất lên đầu. Bấm một khách để xem sổ nợ, thu tiền, nhận trả hàng. */
+/**
+ * Khách còn nợ hoặc trả trước, nợ nhiều nhất lên đầu. Bấm một khách để xem sổ nợ, thu tiền, nhận trả hàng. Nhân viên chỉ
+ * được thấy đơn của mình thì danh sách chỉ có khách còn công nợ với đơn của họ.
+ */
 function CustomerDebts() {
   const data = useData();
   const [query, setQuery] = useState("");
   const detail = useCustomerDialog();
+  const own = useOwnDebts();
 
   const rows = data.customers
+    .filter((c) => !own || own.has(c.id))
     .map((customer) => ({ customer, ...summaryOf(data, customer) }))
-    .filter((r) => r.balance !== 0)
+    .filter((r) => own || r.balance !== 0)
     .sort((a, b) => b.balance - a.balance);
   const owing = rows.filter((r) => r.balance > 0);
   const prepaid = rows.filter((r) => r.balance < 0);
   const shown = rows.filter((r) => matches(query, r.customer.name, r.customer.phone));
 
+  const owed = owing.reduce((n, r) => n + r.balance, 0);
+
   return (
     <>
+      {own && (
+        <p
+          role="note"
+          className="mb-4 flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-sm text-secondary-foreground"
+        >
+          <UserRoundIcon className="size-4 shrink-0" />
+          Bạn đang thấy các khách còn công nợ với đơn do bạn phụ trách. Khách khác được ẩn theo cài đặt
+          của chủ xưởng.
+        </p>
+      )}
       <Figures
         className="mb-5"
         items={[
-          { label: "Tổng phải thu", value: money(owing.reduce((n, r) => n + r.balance, 0)) },
-          { label: "Khách còn nợ", value: num(owing.length) },
+          own
+            ? {
+                label: "Đơn của bạn còn phải thu",
+                value: money(rows.reduce((n, r) => n + (own.get(r.customer.id)?.left ?? 0), 0)),
+              }
+            : { label: "Tổng phải thu", value: money(owed) },
+          own
+            ? {
+                label: "Khách nợ đơn của bạn",
+                value: num(rows.filter((r) => (own.get(r.customer.id)?.left ?? 0) > 0).length),
+              }
+            : { label: "Khách còn nợ", value: num(owing.length) },
           { label: "Khách trả trước", value: money(-prepaid.reduce((n, r) => n + r.balance, 0)) },
-          { label: "Khách hết nợ", value: num(data.customers.length - rows.length) },
+          own
+            ? { label: "Các khách này nợ tất cả", value: money(owed) }
+            : { label: "Khách hết nợ", value: num(data.customers.length - rows.length) },
         ]}
       />
       <SearchInput
@@ -127,7 +157,13 @@ function CustomerDebts() {
         className="mb-4 sm:max-w-sm"
       />
       {shown.length === 0 ? (
-        <Empty>{rows.length ? "Không có khách nào khớp." : "Không khách nào còn nợ."}</Empty>
+        <Empty>
+          {rows.length
+            ? "Không có khách nào khớp."
+            : own
+              ? "Không khách nào còn công nợ với đơn của bạn."
+              : "Không khách nào còn nợ."}
+        </Empty>
       ) : (
         <ul className="divide-y overflow-hidden rounded-xl border bg-card">
           <li
@@ -146,6 +182,7 @@ function CustomerDebts() {
           </li>
           {shown.map(({ customer, entries, bought, paid, returned, balance }) => {
             const last = entries.at(-1);
+            const left = own?.get(customer.id)?.left ?? 0;
             return (
               <li key={customer.id}>
                 <button
@@ -174,6 +211,12 @@ function CustomerDebts() {
                     {money(Math.abs(balance))}
                     {balance < 0 && (
                       <span className="block text-sm font-normal text-primary">trả trước</span>
+                    )}
+                    {/* Khách còn nợ cả phần khác (đơn của người khác, nợ đầu kỳ): tách rõ phần của đơn mình. */}
+                    {left > 0 && left !== balance && (
+                      <span className="block text-sm font-normal text-muted-foreground">
+                        đơn của bạn {money(left)}
+                      </span>
                     )}
                   </span>
                 </button>

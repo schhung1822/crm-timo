@@ -16,9 +16,10 @@ import { CustomerFormDialog } from "@/components/app/customer-form";
 import { CustomerDialog, useCustomerDialog } from "@/components/app/customer-dialog";
 import { Button } from "@/components/ui/button";
 import { matches, money, num } from "@/lib/format";
+import { receivable } from "@/lib/overview";
 import { summaryOf } from "@/lib/queries";
 import { useData } from "@/lib/store";
-import { useReadOnly } from "@/components/app/access";
+import { useOwnDebts, useReadOnly } from "@/components/app/access";
 
 const SIZES = [20, 50, 100];
 type Sort = "name" | "bought" | "balance" | "count" | "new";
@@ -40,11 +41,14 @@ export function CustomersView() {
   const [adding, setAdding] = useState(false);
   const detail = useCustomerDialog();
 
+  // Người chỉ thấy đơn của mình thì công nợ của khách không liên quan được ẩn, cả khi sắp xếp.
+  const own = useOwnDebts();
   const all = data.customers.map((customer) => {
     const s = summaryOf(data, customer);
-    return { customer, ...s, count: s.entries.length };
+    const hidden = !!own && !own.has(customer.id);
+    return { customer, ...s, hidden, balance: hidden ? 0 : s.balance, count: s.entries.length };
   });
-  const owing = all.filter((r) => r.balance > 0);
+  const debt = receivable(data, own);
   const rows = all
     .filter(({ customer: c }) => matches(query, c.name, c.phone, c.address))
     .sort((a, b) => {
@@ -71,8 +75,8 @@ export function CustomersView() {
         className="mb-5"
         items={[
           { label: "Khách hàng", value: num(all.length) },
-          { label: "Đang nợ", value: `${num(owing.length)} khách` },
-          { label: "Tổng phải thu", value: money(owing.reduce((n, r) => n + r.balance, 0)) },
+          { label: own ? "Nợ đơn của bạn" : "Đang nợ", value: `${num(debt.customers)} khách` },
+          { label: own ? "Đơn của bạn còn phải thu" : "Tổng phải thu", value: money(debt.total) },
           { label: "Tổng đã mua", value: money(all.reduce((n, r) => n + r.bought, 0)) },
         ]}
       />
@@ -124,7 +128,7 @@ export function CustomersView() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {shown.map(({ customer, count, bought, balance }) => (
+              {shown.map(({ customer, count, bought, balance, hidden }) => (
                 <tr
                   key={customer.id}
                   className="relative hover:bg-muted/60 [&_td]:px-4 [&_td]:py-3"
@@ -147,7 +151,14 @@ export function CustomersView() {
                     {money(bought)}
                   </td>
                   <td className="text-right font-medium whitespace-nowrap">
-                    {balance === 0 ? (
+                    {hidden ? (
+                      <span
+                        className="font-normal text-muted-foreground"
+                        title="Không có công nợ với đơn của bạn"
+                      >
+                        —
+                      </span>
+                    ) : balance === 0 ? (
                       <span className="font-normal text-muted-foreground">Hết nợ</span>
                     ) : (
                       money(balance)

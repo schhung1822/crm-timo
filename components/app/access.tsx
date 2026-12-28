@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { EyeIcon, LockIcon } from "lucide-react";
 import { seesCost, type Section } from "@/lib/permissions";
-import { useSessionUser } from "@/lib/store";
+import { ownDebts, type OwnDebts } from "@/lib/queries";
+import { useData, useSessionUser } from "@/lib/store";
 
 /** Trang hiện tại chỉ được xem: các nút thao tác chính (PageTitle) tự ẩn đi. */
 export const ReadOnlyContext = createContext(false);
@@ -35,6 +36,16 @@ export function useCanSee() {
 export function useSeesCost() {
   const role = useSessionUser()?.role;
   return !role || seesCost(role);
+}
+
+/**
+ * Nhân viên chỉ được thấy đơn của mình thì cũng chỉ thấy công nợ của những khách còn nợ, còn cọc với đơn của mình:
+ * trả về phần công nợ đó theo mã khách. null = người này thấy công nợ của mọi khách.
+ */
+export function useOwnDebts(): OwnDebts | null {
+  const data = useData();
+  const limited = !!useSessionUser()?.ownOrdersOnly;
+  return useMemo(() => (limited ? ownDebts(data) : null), [limited, data]);
 }
 
 export function ReadOnlyBanner({ label }: { label: string }) {

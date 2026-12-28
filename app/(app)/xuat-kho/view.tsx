@@ -15,7 +15,7 @@ import {
   Swatch,
   TextInput,
 } from "@/components/app/bits";
-import { useReadOnly } from "@/components/app/access";
+import { useOwnDebts, useReadOnly } from "@/components/app/access";
 import { CustomerFormDialog } from "@/components/app/customer-form";
 import { DocumentDialog, type DocRef } from "@/components/app/documents";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
@@ -153,6 +153,8 @@ export function SlipView() {
 
   const customer = data.customers.find((c) => c.id === customerId);
   const balance = customer ? balanceOf(data, customer) : 0;
+  const own = useOwnDebts();
+  const seesOwed = !!customer && (!own || own.has(customer.id));
   const slipLines = lines.map((l) => toSlipLine(data, l, orderId, warehouseId));
   // Cây đang giữ cho đơn mà nằm ở kho khác: phải lập phiếu riêng cho kho đó.
   const heldElsewhere = order
@@ -277,7 +279,7 @@ export function SlipView() {
                 className={cn(byWarehouse && "sm:col-span-2 xl:col-span-1")}
                 label="Khách hàng"
                 hint={
-                  customer &&
+                  seesOwed &&
                   (balance < 0 ? `Trả trước ${money(-balance)}` : `Đang nợ ${money(balance)}`)
                 }
               >
@@ -387,7 +389,7 @@ export function SlipView() {
                 )}
                 <dt>Tiền hàng</dt>
                 <dd className="text-xl font-semibold">{money(total)}</dd>
-                {customer && (
+                {seesOwed && (
                   <>
                     <dt>Nợ sau phiếu này</dt>
                     <dd>{money(balance + total)}</dd>

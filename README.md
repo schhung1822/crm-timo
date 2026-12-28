@@ -139,10 +139,15 @@ Khi bật, với tài khoản vai trò Bán hàng:
 - Máy chủ chỉ gửi những đơn người đó phụ trách (lọc trong `loadBook`), nên mọi trang có liệt kê đơn, như Tổng quan, cũng chỉ thấy các đơn đó.
 - Lên đơn luôn đứng tên chính mình, không có ô chọn người phụ trách. Máy chủ từ chối (403) lần lưu nào thêm, sửa, xoá đơn
   của người khác, hoặc ghi/sửa tiền cọc gắn với đơn của người khác (`foreignOrderChange` trong `app/api/data/route.ts`).
+- **Công nợ** chỉ còn những khách đang có công nợ với đơn của người đó: đơn đã xuất hàng mà chưa thu đủ, hoặc đơn đang
+  giữ tiền cọc. Quy tắc này (`ownDebts` trong `lib/queries.ts`, `useOwnDebts` ở giao diện) áp dụng cho trang Công nợ, số nợ
+  ở Tổng quan, Báo cáo, trang và hồ sơ Khách hàng, form lên đơn và form xuất kho. Tiền thu ghi cho đơn nào trừ vào đơn đó
+  trước, tiền thu chung trừ vào khoản nợ cũ nhất. Khách còn nợ cả phần khác thì vẫn thấy tổng nợ, kèm dòng "đơn của bạn".
 - Bật hay tắt có hiệu lực ở các máy đang mở trong khoảng 15 giây, không cần đăng nhập lại.
 
-Giới hạn: khách hàng vẫn dùng chung; tiền cọc, phiếu xuất và thanh toán gắn với đơn bị ẩn vẫn hiện ở Công nợ (ví dụ dòng
-"Tiền cọc đơn DH-…"); cây vải giữ cho đơn bị ẩn chỉ hiện "Giữ cho đơn" không kèm mã; đơn "Chưa giao" bị ẩn với mọi nhân
+Giới hạn: danh sách khách hàng vẫn dùng chung; phần công nợ chỉ ẩn ở giao diện, máy chủ vẫn gửi phiếu xuất và phiếu thu của
+mọi khách; với khách dùng chung giữa hai nhân viên, sổ nợ vẫn hiện đủ các dòng của cả hai; phiếu xuất in cho khách vẫn có
+dòng nợ cũ; cây vải giữ cho đơn bị ẩn chỉ hiện "Giữ cho đơn" không kèm mã; đơn "Chưa giao" bị ẩn với mọi nhân
 viên bán hàng nên cần giao lại trước khi bật. Máy chủ chỉ kiểm từng đơn ở bảng đơn và tiền cọc; ghi cây vải hay phiếu xuất
 có nhắc tới đơn bị ẩn thì vẫn theo quyền của mục đó.
 

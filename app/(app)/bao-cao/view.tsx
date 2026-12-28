@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { useCanSee } from "@/components/app/access";
+import { useCanSee, useOwnDebts } from "@/components/app/access";
 import { Empty, PageTitle, Picker } from "@/components/app/bits";
 import {
   BarList,
@@ -135,7 +135,7 @@ export function ReportView() {
   const waiting = data.orders
     .filter((o) => isWaiting(o) && !orderReady(data, o))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const late = lateCustomers(data);
+  const late = lateCustomers(data, useOwnDebts());
 
   const lateTotal = late.reduce((n, r) => n + r.balance, 0);
   const held = inStock.filter((r) => r.orderId !== null).length;

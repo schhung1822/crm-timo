@@ -87,8 +87,8 @@ export function OrderRulesCard() {
               </span>
               <span className="block text-muted-foreground">
                 Khi bật, tài khoản vai trò Bán hàng chỉ thấy và chỉ sửa được những đơn mình phụ
-                trách; đơn của người khác được ẩn ngay từ máy chủ. Chủ xưởng, kế toán, thủ kho vẫn
-                thấy mọi đơn.
+                trách; đơn của người khác được ẩn ngay từ máy chủ. Mục Công nợ cũng chỉ còn những
+                khách đang có công nợ với đơn của họ. Chủ xưởng, kế toán, thủ kho vẫn thấy tất cả.
               </span>
             </span>
           </label>
