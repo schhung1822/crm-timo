@@ -18,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { colorCodeOn, orderLineColor } from "@/lib/fabrics";
 import { fold, kg, kgNum, sumKg, today } from "@/lib/format";
 import {
   addProof,
@@ -86,7 +87,7 @@ function ReceiveForm({
   const byWarehouse = manyWarehouses(data);
   const [proof, setProof] = useState<File[]>([]);
   // Nhập kho xong thì ở lại hộp này để lên bill; null = còn đang nhập.
-  const [stocked, setStocked] = useState<{ rolls: number; kg: number } | null>(null);
+  const [stocked, setStocked] = useState<{ rolls: number; kg: number; order: Order } | null>(null);
   // Chụp một lần lúc mở: nhập xong thì sổ có thêm chính các cây vừa nhập, đếm lại sẽ thành hai lần.
   const [before] = useState(() => receivedByLine(data, order));
   const [lines, setLines] = useState<Line[]>(() =>
@@ -128,9 +129,11 @@ function ReceiveForm({
     });
     if (!done) return;
     if (move && proof.length)
-      void addPhotos(proof, (d, ids) => addProof(d, order.id, "arrived", ids));
-    if (canBill) return setStocked({ rolls: done.rolls, kg: done.kg });
-    const moved = move ? ` Đơn chuyển sang ${stageLabel("arrived")}.` : "";
+      void addPhotos(proof, (d, ids) => addProof(d, done.order.id, "arrived", ids));
+    if (canBill) return setStocked(done);
+    const moved =
+      (move ? ` Đơn chuyển sang ${stageLabel("arrived")}.` : "") +
+      (done.order.no !== order.no ? ` Các đơn tách đã gộp lại thành ${done.order.no}.` : "");
     const into = byWarehouse ? ` vào ${warehouseName(data, warehouseId)}` : "";
     toast(`Đã nhập kho ${done.rolls} cây, ${kg(done.kg)}${into} cho ${order.no}.${moved}`);
     close();
@@ -138,7 +141,7 @@ function ReceiveForm({
 
   const bill = () => {
     close();
-    router.push(`/xuat-kho?don=${order.id}`);
+    router.push(`/xuat-kho?don=${(stocked?.order ?? order).id}`);
   };
 
   return (
@@ -170,6 +173,8 @@ function ReceiveForm({
               {byWarehouse && ` vào ${warehouseName(data, warehouseId)}`}
               {move && `, đơn chuyển sang ${stageLabel("arrived")}`}. Hàng đang giữ riêng cho đơn
               này.
+              {stocked.order.no !== order.no &&
+                ` Các đơn tách đã về cùng trạng thái nên gộp lại thành ${stocked.order.no}.`}
             </span>
           </p>
         )}
@@ -187,7 +192,7 @@ function ReceiveForm({
                 {ordered.color.trim() && <Swatch hex={l.hex} className="size-5" />}
                 <div className="min-w-0">
                   <h3 className="font-semibold wrap-anywhere">
-                    {[ordered.product, ordered.color].filter(Boolean).join(", ")}
+                    {[ordered.product, orderLineColor(data, ordered)].filter(Boolean).join(", ")}
                   </h3>
                   {detail && <p className="text-muted-foreground wrap-anywhere">{detail}</p>}
                 </div>
@@ -213,7 +218,7 @@ function ReceiveForm({
                     const chosen = findColor(data, l.color);
                     return chosen ? (
                       <div className="flex h-10 items-center justify-between gap-2 rounded-lg border bg-card px-2.5">
-                        <ColorLabel color={chosen} />
+                        <ColorLabel color={chosen} code={colorCodeOn(data, fabric, chosen.name)} />
                         <button
                           type="button"
                           className="shrink-0 text-sm font-medium text-primary"
@@ -225,6 +230,7 @@ function ReceiveForm({
                     ) : (
                       <ColorPicker
                         id={id}
+                        product={fabric}
                         onPick={(c) => patch(l.line, { color: c.name, hex: c.hex })}
                       />
                     );

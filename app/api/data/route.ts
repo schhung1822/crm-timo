@@ -7,13 +7,15 @@ import {
   currentRev,
   currentRolls,
   loadBook,
+  mergedOrders,
+  mergeOnlyTables,
   parseCommit,
   replacesBook,
 } from "@/lib/server/book";
 import { HttpError } from "@/lib/server/db";
 import { foreignDocChange } from "@/lib/server/docs";
 import { fail, json, readJson } from "@/lib/server/http";
-import { notifyOrders, orderHeads, unreadCount } from "@/lib/server/notify";
+import { mergeHeads, notifyOrders, orderHeads, unreadCount } from "@/lib/server/notify";
 import { orderStaff, receiptOrders } from "@/lib/server/rules";
 import type { SessionUser } from "@/lib/account";
 import { forbiddenChange, rollChanges, seesFabricCost } from "@/lib/permissions";
@@ -118,16 +120,20 @@ export async function POST(req: Request) {
         "Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục) cần chủ xưởng nhập lại mật khẩu ở Cài đặt → Dữ liệu, để máy chủ giữ lại một bản sao của sổ đang có. Nếu sổ vừa được sửa từ nơi khác thì hãy làm lại từ đầu.",
         { code: "confirm" },
       );
+    const merged = commit.base > 0 ? await mergedOrders(commit) : new Map<number, number>();
     if (user.role !== "owner") {
       // Tạo sổ lần đầu (đưa dữ liệu mẫu hoặc sổ cũ trong trình duyệt lên) là việc của chủ xưởng.
       if (commit.base === 0)
         throw new HttpError(403, "Chỉ chủ xưởng được khởi tạo sổ.", { code: "forbidden" });
       const s = commit.meta.settings as unknown as Record<string, unknown>;
+      // Đơn tách gộp lại thì phiếu gắn với nó dồn về đơn gốc: không đòi quyền sửa ở các bảng đó.
+      const byMerge = await mergeOnlyTables(commit, merged);
       const tables = (
         Object.entries(commit.tables) as [Collection, { upsert: unknown[]; remove: unknown[] }][]
       )
         .filter(([, c]) => c.upsert.length || c.remove.length)
-        .map(([k]) => k);
+        .map(([k]) => k)
+        .filter((k) => !byMerge.has(k));
       const rolls = commit.tables.rolls;
       const upserts = (rolls?.upsert ?? []) as Parameters<typeof rollChanges>[1];
       const problem = forbiddenChange(user.role, user.permissions, {
@@ -141,6 +147,7 @@ export async function POST(req: Request) {
               >[0],
               upserts,
               rolls.remove.length,
+              commit.tables.returns?.upsert as Parameters<typeof rollChanges>[3],
             )
           : [],
       });
@@ -154,7 +161,11 @@ export async function POST(req: Request) {
     // Đọc tình trạng các đơn sắp bị ghi đè để sau khi ghi biết đơn nào vừa đổi bước hay đổi người phụ trách.
     // Tạo sổ lần đầu (base = 0) là nạp dữ liệu hàng loạt, không báo.
     const orders = commit.base > 0 ? (commit.tables.orders?.upsert ?? []) : [];
-    const before = orders.length ? await orderHeads(orders.map((o) => o.id)).catch(() => null) : null;
+    const before = orders.length
+      ? await orderHeads([...orders.map((o) => o.id), ...merged.keys()])
+          .then((heads) => mergeHeads(heads, merged, orders))
+          .catch(() => null)
+      : null;
     const rev = await commitBook(commit, { keepFabricCost: !seesFabricCost(user.role) });
     // Gửi sau khi đã trả lời, để việc lưu sổ không phải chờ dịch vụ thông báo đẩy.
     if (before) after(() => notifyOrders(user, before, orders));

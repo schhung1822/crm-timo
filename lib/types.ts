@@ -87,7 +87,7 @@ export type Roll = {
   /** Giá nhập mỗi ký; 0 = chưa biết */
   cost: number;
   /**
-   * Kho đang chứa cây này; cây đã xuất thì là kho đã xuất nó đi (khách trả lại thì về đúng kho đó).
+   * Kho đang chứa cây này; cây đã xuất thì là kho đã xuất nó đi (khách trả lại thì về kho chọn trên phiếu trả).
    * null = chưa ghi kho, tính là của kho đầu danh sách (xem `rollWarehouse` trong lib/places.ts).
    */
   warehouseId: number | null;
@@ -172,6 +172,8 @@ export type ReturnItem = {
   color: string;
   kg: number;
   price: number;
+  /** Cây trong kho nhận lại phần hàng này: chính cây đã bán, hoặc cây lẻ mới với phần cắt trả; null = không nhập kho */
+  rollId: number | null;
 };
 
 export type Return = {
@@ -182,7 +184,12 @@ export type Return = {
   slipId: number | null;
   items: ReturnItem[];
   amount: number;
+  /** Có hàng được đưa về tồn kho; từng món thì xem `ReturnItem.rollId` */
   restocked: boolean;
+  /** Lý do chọn trong danh sách (xem `RETURN_REASONS`); rỗng với phiếu ghi trước khi có mục này */
+  reason: string;
+  /** Kho nhận lại hàng; null = không nhập kho, hoặc chưa ghi kho */
+  warehouseId: number | null;
   note: string;
 };
 

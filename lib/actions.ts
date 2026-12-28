@@ -1,8 +1,29 @@
 import { findColor, requireColors } from "./colors";
 import { fold, kg as kgText, sumKg } from "./format";
 import { rollWarehouse, warehouseIdOf, warehouseName } from "./places";
-import { balanceOf, canTake, lineNet, lineTotal, netKg, returnedKeys, returnedKg } from "./queries";
-import type { Customer, Data, Product, Receipt, ReturnItem, Roll, Slip, SlipLine } from "./types";
+import {
+  balanceOf,
+  canTake,
+  lineNet,
+  lineTotal,
+  lotsOf,
+  netKg,
+  OTHER_REASON,
+  returnedKeys,
+  returnedKg,
+  returnTarget,
+} from "./queries";
+import type {
+  Customer,
+  Data,
+  Product,
+  Receipt,
+  Return,
+  ReturnItem,
+  Roll,
+  Slip,
+  SlipLine,
+} from "./types";
 
 /**
  * Các nghiệp vụ ghi dữ liệu. Mỗi hàm sửa trực tiếp bản nháp `d` và ném lỗi
@@ -244,46 +265,99 @@ export function createReceipt(d: Data, input: Omit<Receipt, "id" | "no" | "order
 export type ReturnInput = {
   customerId: number;
   date: string;
+  /** Lý do chọn trong `RETURN_REASONS` */
+  reason: string;
   note: string;
 } & (
-  | { slipId: number; keys: string[]; restock: boolean }
-  | { slipId: number; line: number; kg: number }
+  | {
+      slipId: number;
+      /** Cây trả nguyên, dạng "dòng-cây" */
+      keys: string[];
+      /** Phần cắt trả lẻ của từng dòng, số ký tính tiền */
+      cuts?: { line: number; kg: number }[];
+      /** Đưa hàng về tồn kho để bán tiếp */
+      restock: boolean;
+      /** Kho nhận lại hàng; không ghi thì về kho đã xuất phiếu đó */
+      warehouseId?: number | null;
+    }
   | { slipId: null; amount: number }
 );
 
+/** Giá nhập bình quân mỗi ký của các cây trong một dòng phiếu, cho cây lẻ cắt ra từ đó. 0 = chưa biết. */
+function lineCost(d: Data, line: SlipLine) {
+  const rolls = line.rolls.flatMap(({ rollId, kg }) => {
+    const cost = d.rolls.find((r) => r.id === rollId)?.cost ?? 0;
+    return cost > 0 ? [{ kg, cost }] : [];
+  });
+  const weight = sumKg(rolls.map((r) => r.kg));
+  return weight ? Math.round(rolls.reduce((n, r) => n + r.kg * r.cost, 0) / weight) : 0;
+}
+
+/**
+ * Khách trả hàng đã xuất, hoặc giảm trừ công nợ không gắn phiếu. Trả hàng chỉ đi từ phiếu xuất: đơn chưa xuất thì hàng
+ * vẫn là của kho, chỉ cần sửa đơn. Đơn giữ nguyên bước; cây về kho thành hàng bán tự do.
+ */
 export function createReturn(d: Data, input: ReturnInput) {
+  const reason = input.reason.trim();
+  const note = input.note.trim();
   need(input.date, "Chưa chọn ngày trả.");
+  need(reason, "Chưa chọn lý do.");
+  need(reason !== OTHER_REASON || note, "Hãy ghi rõ lý do ở ô Ghi chú.");
   const items: ReturnItem[] = [];
   let amount = 0;
-  let restocked = false;
+  let warehouseId: number | null = null;
 
   if (input.slipId === null) {
     amount = input.amount;
     need(amount > 0, "Chưa nhập số tiền giảm trừ.");
-    need(input.note.trim(), "Hãy ghi lý do giảm trừ.");
   } else {
-    const slip = d.slips.find((s) => s.id === input.slipId);
+    const slip = d.slips.find((s) => s.id === input.slipId && s.customerId === input.customerId);
     need(slip, "Chưa chọn phiếu xuất.");
-    const { keys, restock } = "keys" in input ? input : { keys: [], restock: false };
-    if ("line" in input) {
-      const l = slip.lines[input.line];
-      need(l, "Chưa chọn mặt hàng trả.");
-      need(input.kg > 0, "Chưa nhập số ký trả.");
-      items.push({
-        line: input.line,
-        roll: null,
-        label: l.label,
-        color: l.color,
-        kg: input.kg,
-        price: l.price,
-      });
-    } else need(keys.length, "Chưa chọn cây nào trả lại.");
+    need(input.date >= slip.date, `Ngày trả không thể trước ngày xuất phiếu ${slip.no}.`);
+    const cuts = input.cuts ?? [];
+    need(input.keys.length || cuts.length, "Chưa chọn cây nào, cũng chưa nhập số ký cắt trả.");
+    need(
+      input.warehouseId == null || d.warehouses.some((w) => w.id === input.warehouseId),
+      "Kho nhận không còn trong danh sách, hãy chọn lại kho.",
+    );
+    const place = warehouseIdOf(d, input.warehouseId ?? slip.warehouseId);
+    /** Hàng không còn cây gốc trong sổ (giao thẳng, cắt lẻ) thì về kho thành một cây mới. */
+    const stockNew = (l: SlipLine, kg: number) => {
+      const target = returnTarget(d, l);
+      if (!target) return null;
+      const lots = lotsOf(d, l);
+      const roll: Roll = {
+        id: nextId(d),
+        productId: target.product.id,
+        color: target.color,
+        kg,
+        lot: lots.length === 1 ? lots[0] : "",
+        date: input.date,
+        slipId: null,
+        orderId: null,
+        cost: lineCost(d, l),
+        warehouseId: place,
+      };
+      d.rolls.push(roll);
+      return roll.id;
+    };
+
     const done = returnedKeys(d, slip.id);
-    for (const key of keys) {
+    for (const key of input.keys) {
       need(!done.has(key), "Có cây đã được trả trước đó.");
+      done.add(key);
       const [line, roll] = key.split("-").map(Number);
       const l = slip.lines[line];
+      need(l?.rolls[roll], "Có cây không còn trên phiếu xuất, hãy chọn lại.");
       const { rollId, kg } = l.rolls[roll];
+      const stocked = d.rolls.find((r) => r.id === rollId && r.slipId === slip.id);
+      let back: number | null = null;
+      if (input.restock && stocked) {
+        stocked.slipId = null;
+        stocked.orderId = null;
+        stocked.warehouseId = place;
+        back = stocked.id;
+      } else if (input.restock) back = stockNew(l, kg);
       // Khách chỉ trả tiền phần ký đã trừ lõi nên trả hàng cũng tính theo số đó.
       items.push({
         line,
@@ -292,13 +366,22 @@ export function createReturn(d: Data, input: ReturnInput) {
         color: l.color,
         kg: netKg(kg, l.core),
         price: l.price,
+        rollId: back,
       });
-      const stocked = d.rolls.find((r) => r.id === rollId);
-      if (restock && stocked) {
-        stocked.slipId = null;
-        stocked.orderId = null;
-        restocked = true;
-      }
+    }
+    for (const { line, kg } of cuts) {
+      const l = slip.lines[line];
+      need(l, "Chưa chọn mặt hàng trả.");
+      need(kg > 0, `${l.label}: số ký cắt trả chưa hợp lệ.`);
+      items.push({
+        line,
+        roll: null,
+        label: l.label,
+        color: l.color,
+        kg,
+        price: l.price,
+        rollId: input.restock ? stockNew(l, kg) : null,
+      });
     }
     // Làm tròn theo từng mặt hàng, giống cách tính trên phiếu xuất.
     slip.lines.forEach((l, i) => {
@@ -307,9 +390,10 @@ export function createReturn(d: Data, input: ReturnInput) {
       need(kg <= left, `${l.label}: chỉ còn ${kgText(left)} chưa trả.`);
       amount += Math.round(kg * l.price);
     });
+    if (items.some((i) => i.rollId !== null)) warehouseId = place;
   }
 
-  const ret = {
+  const ret: Return = {
     id: nextId(d),
     no: docNo("TH", ++d.seq.ret),
     customerId: input.customerId,
@@ -317,8 +401,10 @@ export function createReturn(d: Data, input: ReturnInput) {
     slipId: input.slipId,
     items,
     amount,
-    restocked,
-    note: input.note.trim(),
+    restocked: items.some((i) => i.rollId !== null),
+    reason,
+    warehouseId,
+    note,
   };
   d.returns.push(ret);
   return ret;

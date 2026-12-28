@@ -2,7 +2,7 @@
 import type { PoolClient } from "pg";
 import { COLLECTIONS, type Change, type Commit } from "../sync";
 import { canRead, type Reader } from "../docs";
-import { seesFabricCost } from "../permissions";
+import { onlyMerged, ORDER_LINKED, seesFabricCost } from "../permissions";
 import type { Data, Doc, Order, Product, Settings } from "../types";
 import { HttpError, pool, q, transaction } from "./db";
 
@@ -216,6 +216,8 @@ const TABLES: Table[] = [
       col("slip_id", INT),
       col("amount", DBL),
       col("restocked", BOOL),
+      col("reason", TXT),
+      col("warehouse_id", INT),
       col("note", TXT),
     ],
     children: [
@@ -226,6 +228,7 @@ const TABLES: Table[] = [
         col("color", TXT),
         col("kg", DBL),
         col("price", DBL),
+        col("roll_id", INT),
       ]),
     ],
   },
@@ -414,6 +417,9 @@ const OPTIONAL: Record<string, string[]> = {
   // Cước vận chuyển theo mã vải và công nợ vận chuyển (migration 0020)
   suppliers: ["kind"],
   order_lines: ["ship_cny"],
+  // Lý do trả hàng, kho nhận lại và cây nhận lại từng món (migration 0023)
+  customer_returns: ["reason", "warehouse_id"],
+  return_items: ["roll_id"],
 };
 /**
  * Bảng thêm ở migration về sau (kho và chi nhánh, migration 0019). Chưa có bảng thì danh sách đó đọc ra rỗng,
@@ -469,18 +475,23 @@ const live = (table: string, cols: Col[], gone: Set<string>) =>
 // Đọc
 // ---------------------------------------------------------------------------
 
-async function readTable(db: PoolClient, t: Table): Promise<Row[]> {
+/** Đọc một bảng cùng các phần con; `ids` thì chỉ đọc những dòng có mã đó. */
+async function readTable(db: PoolClient, t: Table, ids?: number[]): Promise<Row[]> {
   const gone = await missingCols(db);
   if (gone.has(noTable(t.table))) return [];
   const cols = live(t.table, t.cols, gone);
   const roots: Row[] = (
-    await db.query(`SELECT ${cols.map(pick).join(", ")} FROM ${q(t.table)} ORDER BY id`)
+    await db.query(
+      `SELECT ${cols.map(pick).join(", ")} FROM ${q(t.table)}${ids ? " WHERE id = ANY($1::int[])" : ""} ORDER BY id`,
+      ids && [ids],
+    )
   ).rows;
   // Cột chưa có trong cơ sở dữ liệu thì trường đó là null, để máy khách luôn nhận đủ trường.
   for (const c of t.cols) if (!cols.includes(c)) for (const e of roots) e[c.k] = null;
   for (const ch of t.children) {
     const { rows } = await db.query(
-      `SELECT ${q(ch.fk)} AS "__parent", ${live(ch.table, ch.cols, gone).map(pick).join(", ")} FROM ${q(ch.table)} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
+      `SELECT ${q(ch.fk)} AS "__parent", ${live(ch.table, ch.cols, gone).map(pick).join(", ")} FROM ${q(ch.table)}${ids ? ` WHERE ${q(ch.fk)} = ANY($1::int[])` : ""} ORDER BY ${[ch.fk, ...ch.order].map(q).join(", ")}`,
+      ids && [ids],
     );
     const groups = new Map<number, Row[]>();
     for (const { __parent, ...rest } of rows) {
@@ -568,6 +579,49 @@ export async function currentRolls(ids: number[]): Promise<Map<number, Row>> {
   }
 }
 
+/**
+ * Các đơn bị xoá trong lần lưu này vì được gộp vào đơn gốc của nhóm tách (xem `rejoin` trong lib/orders.ts): mã đơn bị
+ * gộp → mã đơn gốc. Đơn gốc lấy theo sổ đang lưu, không theo thứ máy khách gửi lên.
+ */
+export async function mergedOrders({ tables }: Commit): Promise<Map<number, number>> {
+  const { upsert = [], remove = [] } = tables.orders ?? {};
+  if (!remove.length || !upsert.length) return new Map();
+  const db = await pool().connect();
+  try {
+    if ((await missingCols(db)).has("orders.split_from")) return new Map();
+    const { rows } = await db.query(
+      "SELECT id, split_from FROM orders WHERE id = ANY($1::int[]) AND split_from = ANY($2::int[])",
+      [remove, upsert.map((o) => o.id)],
+    );
+    return new Map(rows.map((r: Row) => [r.id, r.split_from]));
+  } finally {
+    db.release();
+  }
+}
+
+/** Các bảng có thay đổi trong lần lưu này mà thay đổi đó chỉ do gộp đơn tách (xem `onlyMerged`). */
+export async function mergeOnlyTables(
+  { tables }: Commit,
+  merged: Map<number, number>,
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!merged.size) return out;
+  const db = await pool().connect();
+  try {
+    for (const key of ORDER_LINKED) {
+      const change = tables[key];
+      if (!change) continue;
+      const t = TABLES.find((x) => x.key === key)!;
+      const rows = await readTable(db, t, [...change.upsert.map((r) => r.id), ...change.remove]);
+      const before = new Map(rows.map((r) => [r.id as number, r as { id: number }]));
+      if (onlyMerged(key, before, change, merged)) out.add(key);
+    }
+  } finally {
+    db.release();
+  }
+  return out;
+}
+
 /** Phiên bản hiện tại của sổ; 0 nếu chưa có sổ nào. */
 export async function currentRev(): Promise<number> {
   const { rows } = await pool().query("SELECT rev FROM app_state");
@@ -627,10 +681,10 @@ export async function loadBook(
 }
 
 /** Các bảng đủ để tính doanh số và lãi của đơn (lib/profit.ts), kèm kho và chi nhánh để chia số theo nơi. */
-const SALES_TABLES = ["orders", "rolls", "products", "branches", "warehouses"];
+const SALES_TABLES = ["orders", "rolls", "slips", "returns", "products", "branches", "warehouses"];
 
 /**
- * Phần sổ đủ để tính doanh số và lãi của mọi đơn: đơn đặt hàng, cây vải, mã vải và thông tin cơ sở.
+ * Phần sổ đủ để tính doanh số và lãi của mọi đơn: đơn đặt hàng, cây vải, phiếu xuất, hàng trả, mã vải và thông tin cơ sở.
  * Không lọc theo người xem, nên nơi gọi chỉ được trả về số đã cộng gộp, không trả đơn nào.
  */
 export async function loadSalesBook(): Promise<Data | null> {

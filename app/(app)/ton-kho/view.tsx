@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { addProductPhotos, deleteRoll, removeProductPhoto, updateRoll } from "@/lib/actions";
+import { colorText } from "@/lib/fabrics";
 import { date, kg, kgNum, matches, num, sumKg } from "@/lib/format";
 import {
   manyWarehouses,
@@ -41,7 +42,15 @@ import {
   warehouseIdOf,
   warehouseName,
 } from "@/lib/places";
-import { levelOf, stockOf, type Level, type ProductStock } from "@/lib/queries";
+import {
+  levelOf,
+  reasonText,
+  returnedRolls,
+  returnTag,
+  stockOf,
+  type Level,
+  type ProductStock,
+} from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { Data, Roll } from "@/lib/types";
@@ -101,7 +110,7 @@ export function StockView() {
         query,
         s.product.code,
         s.product.fabric,
-        ...s.product.colors.map((c) => c.name),
+        ...s.product.colors.map((c) => `${c.code ?? ""} ${c.name}`),
         ...s.colors.flatMap((c) => c.rolls.map((r) => r.lot)),
       ),
   );
@@ -243,6 +252,7 @@ const columns =
   "grid items-center gap-x-6 gap-y-3 px-4 lg:grid-cols-[17rem_6rem_minmax(0,1fr)_6rem_9rem]";
 
 function StockRow({ stock, onOpen }: { stock: ProductStock; onOpen: () => void }) {
+  const data = useData();
   const { product, colors, rolls, sold, level } = stock;
   return (
     <button
@@ -281,7 +291,7 @@ function StockRow({ stock, onOpen }: { stock: ProductStock; onOpen: () => void }
             )}
           >
             <Swatch hex={c.hex} />
-            {c.name}
+            {colorText(data, product, c.name)}
             <span className="font-medium">{c.rolls.length}</span>
           </span>
         ))}
@@ -311,6 +321,7 @@ function ProductDetail({
   const [roll, setRoll] = useState<Roll | null>(null);
   const shownRoll = useLast(roll);
   const data = useData();
+  const returned = returnedRolls(data);
   const edit = useCanEdit()("stock");
   const hasEdit = useHasEdit();
   const { product } = stock;
@@ -414,7 +425,7 @@ function ProductDetail({
               <section key={c.name} className="py-4">
                 <h3 className="mb-2.5 flex items-center gap-2 font-medium">
                   <Swatch hex={c.hex} className="size-5" />
-                  {c.name}
+                  {colorText(data, product, c.name)}
                   {levelOf(data, c.rolls.length) !== "ok" && (
                     <LevelBadge level={levelOf(data, c.rolls.length)} />
                   )}
@@ -428,6 +439,11 @@ function ProductDetail({
                     {c.rolls.some((r) => r.orderId !== null) && (
                       <span className="block">
                         giữ cho đơn {c.rolls.filter((r) => r.orderId !== null).length} cây
+                      </span>
+                    )}
+                    {c.rolls.some((r) => returned.has(r.id)) && (
+                      <span className="block text-warning">
+                        khách trả {c.rolls.filter((r) => returned.has(r.id)).length} cây
                       </span>
                     )}
                     {c.sold > 0 && <span className="block">đã xuất {c.sold} cây</span>}
@@ -462,6 +478,9 @@ function ProductDetail({
                               className={cn(
                                 "rounded-md border px-2 py-1.5 text-left outline-none enabled:hover:border-ring enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
                                 r.orderId !== null && "border-gold bg-gold/15",
+                                r.orderId === null &&
+                                  returned.has(r.id) &&
+                                  "border-warning/40 bg-warning-soft",
                                 on &&
                                   "border-primary bg-primary text-primary-foreground enabled:hover:bg-primary/90",
                               )}
@@ -475,6 +494,8 @@ function ProductDetail({
                               >
                                 {r.orderId !== null
                                   ? `Giữ ${data.orders.find((o) => o.id === r.orderId)?.no ?? "cho đơn"}`
+                                  : returned.has(r.id)
+                                    ? returnTag(returned.get(r.id)!)
                                   : r.lot
                                     ? `Mẻ ${r.lot}`
                                     : date(r.date)}
@@ -529,6 +550,12 @@ function RollForm({ roll, close }: { roll: Roll; close: () => void }) {
   const [weight, setWeight] = useState(String(roll.kg).replace(".", ","));
   const [lot, setLot] = useState(roll.lot);
   const [confirm, setConfirm] = useState(false);
+  const back = returnedRolls(data).get(roll.id);
+  const color = colorText(
+    data,
+    data.products.find((p) => p.id === roll.productId),
+    roll.color,
+  );
   return (
     <>
       <form
@@ -547,8 +574,10 @@ function RollForm({ roll, close }: { roll: Roll; close: () => void }) {
         <DialogHeader>
           <DialogTitle>Sửa cây vải</DialogTitle>
           <DialogDescription>
-            {roll.color}, nhập ngày {date(roll.date)}
+            {color}, nhập ngày {date(roll.date)}
             {manyWarehouses(data) && `, đang ở ${warehouseName(data, roll.warehouseId)}`}
+            {back &&
+              `. ${data.customers.find((c) => c.id === back.customerId)?.name ?? "Khách"} trả lại ngày ${date(back.date)}, phiếu ${[back.no, reasonText(back), back.note].filter(Boolean).join(", ")}`}
           </DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
@@ -579,7 +608,7 @@ function RollForm({ roll, close }: { roll: Roll; close: () => void }) {
         open={confirm}
         onOpenChange={setConfirm}
         title="Xoá cây này khỏi kho?"
-        body={`Cây ${roll.color} ${kgNum(roll.kg)} kg sẽ bị bỏ khỏi tồn kho. Chỉ dùng khi nhập nhầm.`}
+        body={`Cây ${color} ${kgNum(roll.kg)} kg sẽ bị bỏ khỏi tồn kho. Chỉ dùng khi nhập nhầm.`}
         action="Xoá cây"
         onConfirm={() => {
           const ok = attempt((d) => {

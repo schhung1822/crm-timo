@@ -8,8 +8,8 @@ import { fold, matches } from "@/lib/format";
 export type ProductOption = { code: string; detail: string; note: string };
 
 /**
- * Ô gõ mã hàng: bấm vào là hiện các mã trong Bảng thông tin vải, gõ vài chữ để lọc; mã chưa có
- * thì cứ gõ tiếp, coi như mã mới. Enter chọn mã đang sáng, hoặc (khi đã gõ xong) mở phần chọn màu.
+ * Ô gõ mã hàng: bấm vào là hiện các mã trong Bảng thông tin vải, gõ vài chữ để lọc. Chỉ đặt được mã có
+ * trong bảng; gõ mã khác thì dòng chữ dưới ô báo chưa đặt được. Enter chọn mã đang sáng, hoặc (khi đã gõ xong) mở phần chọn màu.
  */
 export function ProductInput({
   id,
@@ -51,7 +51,7 @@ export function ProductInput({
         aria-controls={list}
         aria-autocomplete="list"
         aria-activedescendant={visible ? `${list}-${active}` : undefined}
-        placeholder="Chọn hoặc gõ mã vải, ví dụ TB-200"
+        placeholder="Chọn hoặc gõ để tìm mã vải"
         value={value}
         onChange={(e) => {
           onChange(e.target.value);

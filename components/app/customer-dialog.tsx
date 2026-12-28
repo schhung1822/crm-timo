@@ -9,10 +9,11 @@ import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/di
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BrandIcon } from "@/components/app/brand-icon";
 import { deleteCustomer } from "@/lib/actions";
-import { date, kgNum, money, num } from "@/lib/format";
+import { orderLineFull, slipLineColor } from "@/lib/fabrics";
+import { date, kg, kgNum, money, num } from "@/lib/format";
 import { StageBadge } from "@/components/app/stage";
-import { orderLineText, ordersOf, orderTotal } from "@/lib/orders";
-import { KIND_LABEL, lineNet, lineTotal, lotsOf, summaryOf } from "@/lib/queries";
+import { ordersOf, orderTotal } from "@/lib/orders";
+import { KIND_LABEL, lineNet, lineTotal, lotsOf, returnedKg, summaryOf } from "@/lib/queries";
 import { shareFile, ZALO } from "@/lib/share";
 import { debtImage } from "@/lib/slip-image";
 import { useOrderStaff } from "@/lib/staff";
@@ -23,7 +24,8 @@ import { Confirm, DetailDialog, Empty, Figures, goldButton, useLast } from "./bi
 import { CustomerFormDialog } from "./customer-form";
 import { DocumentDialog, type DocRef } from "./documents";
 import { useCanEdit, useHasEdit } from "./access";
-import { ReceiptDialog, ReturnDialog } from "./payment-dialogs";
+import { ReceiptDialog } from "./payment-dialogs";
+import { ReturnDialog } from "./return-dialog";
 import { useImageFile } from "./use-image-file";
 
 /** Trạng thái mở hồ sơ khách; tự đóng khi chuyển trang vì Next giữ lại trang cũ. */
@@ -208,7 +210,7 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                             <span className="font-medium">{o.no}</span>
                             <span className="text-muted-foreground">, ngày {date(o.date)}</span>
                             <span className="block text-muted-foreground">
-                              {o.lines.map(orderLineText).join("; ") || "Chưa ghi hàng"}
+                              {o.lines.map((l) => orderLineFull(data, l)).join("; ") || "Chưa ghi hàng"}
                             </span>
                             {who && (
                               <span className="block text-muted-foreground">Phụ trách: {who}</span>
@@ -258,15 +260,19 @@ function Body({ customer, onClose }: { customer: Customer; onClose: () => void }
                   <tbody className="divide-y">
                     {s.lines.map((l, i) => {
                       const lots = lotsOf(data, l);
+                      const back = returnedKg(data, s.id, i);
                       return (
                         <tr key={i} className="align-top [&_td]:py-2">
                           <td>
-                            {[l.label, l.color].filter(Boolean).join(", ")}
+                            {[l.label, slipLineColor(data, l)].filter(Boolean).join(", ")}
                             <span className="block text-muted-foreground">
                               {l.productId === null
                                 ? "Giao thẳng"
                                 : lots.length > 0 && `Mẻ ${lots.join(", ")}`}
                             </span>
+                            {back > 0 && (
+                              <span className="block text-warning">Khách đã trả {kg(back)}</span>
+                            )}
                           </td>
                           <td className="text-right">{l.rolls.length}</td>
                           <td className="pl-3 text-right">{kgNum(lineNet(l))}</td>

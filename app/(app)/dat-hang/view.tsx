@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import {
   KanbanIcon,
@@ -22,6 +22,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { colorCode } from "@/lib/colors";
+import { orderCodeFinder } from "@/lib/fabrics";
 import { date, fold, matches } from "@/lib/format";
 import { addPhotos, PhotoDrafts, uploadPhotos } from "@/components/app/photo-gallery";
 import {
@@ -121,7 +122,14 @@ export function OrdersView() {
     [],
   );
 
-  const open = data.orders.find((o) => o.id === openId);
+  // Đơn tách đang mở mà vừa gộp vào đơn gốc thì mở tiếp đơn gốc, thay vì đóng popup.
+  const picked = data.orders.find((o) => o.id === openId);
+  const seen = useLast(picked);
+  const open =
+    picked ??
+    (seen && seen.id === openId && seen.splitFrom !== null
+      ? data.orders.find((o) => o.id === seen.splitFrom)
+      : undefined);
   const detail = useLast(open);
   // Nhãn đang lọc có thể vừa bị xoá.
   const activeLabel = data.labels.some((l) => l.id === label) ? label : 0;
@@ -138,6 +146,7 @@ export function OrdersView() {
   // Chi nhánh đang lọc có thể vừa bị xoá; chỉ có một chi nhánh thì không lọc.
   const byBranch = manyBranches(data);
   const activeBranch = byBranch && branchIdOf(data, branchFilter) === branchFilter ? branchFilter : 0;
+  const colorCodeOf = useMemo(() => orderCodeFinder(data), [data]);
   const orders = data.orders.filter(
     (o) =>
       (!activeLabel || o.labels.includes(activeLabel)) &&
@@ -152,7 +161,7 @@ export function OrdersView() {
         o.note,
         ...(ownOnly ? [] : [staffName(staff, o.staffId)]),
         ...(byBranch ? [branchName(data, o.branchId)] : []),
-        ...o.lines.flatMap((l) => [l.product, l.color]),
+        ...o.lines.flatMap((l) => [l.product, colorCodeOf(l), l.color]),
       ),
   );
 
@@ -188,9 +197,11 @@ export function OrdersView() {
     const moved = attempt((d) => moveOrder(d, order.id, to, { payment }));
     if (!moved) return void deletePhotos(payment).catch(() => {});
     setPending(null);
-    toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.`);
+    // Đơn tách về cùng trạng thái với phần kia thì đã gộp, `moved` là đơn sau khi gộp.
+    const joined = moved.no !== order.no ? ` Các đơn tách đã gộp lại thành ${moved.no}.` : "";
+    toast(`${moved.customer}: đã chuyển sang ${stageLabel(to)}.${joined}`);
     if (needsProof(to) && proof.length)
-      void addPhotos(proof, (d, ids) => addProof(d, order.id, to, ids));
+      void addPhotos(proof, (d, ids) => addProof(d, moved.id, to, ids));
   };
   const asked = useLast(pending);
   // Sang Hoàn thành mà đơn chưa có ảnh thanh toán thì bắt buộc đính ảnh ngay trong hộp hỏi.

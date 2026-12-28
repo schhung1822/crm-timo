@@ -5,8 +5,9 @@ import { PaletteIcon, TrashIcon, XIcon } from "lucide-react";
 import { Field, MoneyInput, Picker, Swatch } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { colorHex } from "@/lib/colors";
+import { colorText } from "@/lib/fabrics";
 import { date, kg, num } from "@/lib/format";
-import { findProduct, lastSale, lineStock, qtyNum, parseQty, UNIT_LABEL } from "@/lib/orders";
+import { canOrder, findProduct, lastSale, lineStock, qtyNum, parseQty, UNIT_LABEL } from "@/lib/orders";
 import { useData } from "@/lib/store";
 import type { Unit } from "@/lib/types";
 import { ColorDialog, type ColorTarget } from "./color-dialog";
@@ -46,6 +47,8 @@ export function ProductGroupCard({
   const [picking, setPicking] = useState<ColorTarget | null>(null);
   const product = findProduct(data, g.product);
   const typed = g.product.trim();
+  const allowed =
+    !!typed && canOrder(data, typed, data.orders.find((o) => o.id === orderId));
   const unit = UNIT_LABEL[g.unit];
   const hexOf = (name: string) => colorHex(data, name);
 
@@ -91,7 +94,7 @@ export function ProductGroupCard({
                   colors: g.colors,
                 });
               }}
-              onEnter={pickColors}
+              onEnter={() => allowed && pickColors()}
             />
           )}
         </Field>
@@ -122,7 +125,11 @@ export function ProductGroupCard({
               ) : null}
             </>
           ) : (
-            "Mã mới, chưa có trong Bảng thông tin vải nên chưa có tên vải và giá bán sẵn. Hãy nhập giá bán bên dưới."
+            <span className={allowed ? undefined : "text-destructive"}>
+              {allowed
+                ? "Mã của đơn cũ, chưa có trong Bảng thông tin vải nên chưa có tên vải và giá bán sẵn."
+                : "Mã này chưa có trong Bảng thông tin vải nên chưa đặt được. Chọn mã trong danh sách, hoặc thêm vải vào bảng trước."}
+            </span>
           )}
         </p>
       )}
@@ -137,7 +144,7 @@ export function ProductGroupCard({
                 onClick={pickColors}
                 className="min-w-0 flex-1 truncate py-2 text-left outline-none focus-visible:underline"
               >
-                {c.name || "Không ghi màu"}
+                {colorText(data, product, c.name) || "Không ghi màu"}
               </button>
               <span className="shrink-0 font-semibold">
                 {qtyNum(parseQty(c.qty) || 0)} {unit}
@@ -167,7 +174,7 @@ export function ProductGroupCard({
         type="button"
         variant="outline"
         className="h-10 w-full sm:w-auto sm:self-start"
-        disabled={!typed}
+        disabled={!allowed}
         onClick={pickColors}
       >
         <PaletteIcon />

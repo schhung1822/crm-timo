@@ -1,6 +1,7 @@
 import { docNo, need, nextId } from "./actions";
+import { orderLineFull } from "./fabrics";
 import { fold } from "./format";
-import { orderCost, orderLineText, orderShipping, partyKind, PAYER_LABEL } from "./orders";
+import { orderCost, orderShipping, partyKind, PAYER_LABEL } from "./orders";
 import { METHOD_LABEL } from "./queries";
 import type { Data, Order, PartyKind, Payment, Supplier } from "./types";
 
@@ -134,7 +135,7 @@ export function supplierLedger(d: Data, supplier: Supplier): SupplierEntry[] {
           date: o.date,
           delta: cost ?? 0,
           pending: cost === null,
-          detail: join(o.customer, ...o.lines.map(orderLineText)),
+          detail: join(o.customer, ...o.lines.map((l) => orderLineFull(d, l))),
         };
       }),
     ...d.payments

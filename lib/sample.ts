@@ -15,7 +15,7 @@ import {
   STAGES,
 } from "./orders";
 import { createPayment, saveSupplier } from "./suppliers";
-import type { Data, Order, OrderLine, Payer, SlipLine, Stage } from "./types";
+import type { Data, Order, OrderLine, Payer, Product, SlipLine, Stage } from "./types";
 
 export const emptyData = (): Data => ({
   version: 1,
@@ -457,6 +457,112 @@ export function addSampleOrders(d: Data) {
   }
 }
 
+/**
+ * Hai mã vải mẫu chụp từ thẻ màu, để thấy mã màu chỉ có nghĩa trong từng mã vải: 01 và 05 của W101 là màu khác
+ * với 01 và 05 của W102. "Xanh đậu W102-05" là tên AI đặt khi trùng tên với màu 05 của W101 mà màu khác hẳn.
+ */
+const CARDS: [code: string, price: number, colors: [code: string, name: string, hex: string][]][] = [
+  [
+    "W101",
+    138_000,
+    [
+      ["01", "Trắng", "#eef0f3"],
+      ["02", "Be", "#ece2cc"],
+      ["03", "Kaki", "#8f7f69"],
+      ["04", "Xám nhạt", "#aaa5a0"],
+      ["05", "Xanh đậu", "#98a084"],
+      ["06", "Xanh nước", "#a5c2b5"],
+      ["07", "Xanh xám", "#36403a"],
+      ["08", "Xám đậm", "#2b2f3b"],
+      ["09", "Xanh đậm", "#04244a"],
+      ["10", "Xanh tím than", "#0e1a2c"],
+      ["11", "Đen tuyền", "#1d1c1f"],
+      ["12", "Hồng phấn", "#cf8c90"],
+    ],
+  ],
+  [
+    "W102",
+    146_000,
+    [
+      ["01", "Nâu đất", "#6b4a35"],
+      ["02", "Đen", "#101216"],
+      ["05", "Xanh đậu W102-05", "#0a5f73"],
+      ["06", "Đỏ cờ", "#c8202f"],
+    ],
+  ],
+];
+
+/** Thêm hai mã vải của thẻ màu mẫu, vài cây tồn kho và một đơn mới đặt cả hai mã cùng màu số 05. */
+export function addSampleCards(d: Data) {
+  for (const [code, price, colors] of CARDS) {
+    const p = saveFabric(
+      d,
+      null,
+      {
+        ...blankFabric(),
+        code,
+        fabric: `Vải thẻ màu ${code}`,
+        width: "1m70",
+        price,
+        colors: colors.map(([code, name, hex]) => ({ code, name, hex })),
+      },
+      "Quản trị viên",
+    );
+    importRolls(d, {
+      product: { id: p.id },
+      date: ago(3),
+      note: "Hàng mẫu theo thẻ màu",
+      lines: p.colors.slice(0, 5).map((c, i) => ({
+        color: c.name,
+        hex: c.hex,
+        lot: `${code}-${c.code}`,
+        cost: Math.round((price * 0.7) / 1000) * 1000,
+        kgs: Array.from({ length: 3 }, (_, k) => Number((20.2 + i * 0.4 + k * 0.3).toFixed(1))),
+      })),
+    });
+  }
+  const line = (product: string, color: string, qty: number, price: number): OrderLine => ({
+    product,
+    color,
+    qty,
+    unit: "roll",
+    price,
+    per: "kg",
+    cost: 0,
+    costCny: 0,
+    shipCny: 0,
+    actual: 0,
+  });
+  const customer = d.customers.find((c) => c.name === "Thời trang trẻ em Bống");
+  if (!customer) throw new Error("Dữ liệu mẫu thiếu khách để lên đơn thẻ màu.");
+  return createOrder(d, {
+    customer: { id: customer.id },
+    date: ago(0),
+    stage: "new",
+    lines: [
+      line("W101", "Trắng", 1, 138_000),
+      line("W101", "Xanh đậu", 2, 138_000),
+      line("W102", "Nâu đất", 1, 146_000),
+      line("W102", "Xanh đậu W102-05", 2, 146_000),
+    ],
+    deposit: 0,
+    depositMethod: "bank",
+    note: "Khách gọi màu theo số trên thẻ của từng mã vải.",
+    labels: [],
+    photos: [],
+    supplier: null,
+    payer: "shop",
+    staffId: null,
+    branchId: d.branches[0]?.id ?? null,
+  });
+}
+
+/** Đánh mã màu 01, 02, 03... cho một vải mẫu chưa ghi mã nào, theo thứ tự trong bảng màu của vải. */
+export function numberColors(p: Product) {
+  if (p.colors.some((c) => c.code)) return;
+  p.colors.forEach((c, i) => (c.code = String(i + 1).padStart(2, "0")));
+}
+
 const COLORS: Record<string, string> = {
   "Trắng sữa": "#f4efe3",
   "Trắng tuyết": "#fdfdfd",
@@ -688,6 +794,7 @@ export function sampleData(sellers: number[] = []): Data {
   createReturn(d, {
     customerId: moc,
     date: ago(10),
+    reason: "Khách đổi ý",
     note: "Khách đặt dư",
     slipId: back.id,
     keys: ["0-1"],
@@ -702,10 +809,12 @@ export function sampleData(sellers: number[] = []): Data {
   createReturn(d, {
     customerId: khe,
     date: ago(6),
+    reason: "Lỗi vải",
     note: "Lỗi sợi, khách cắt bỏ",
     slipId: flawed.id,
-    line: 0,
-    kg: 2.5,
+    keys: [],
+    cuts: [{ line: 0, kg: 2.5 }],
+    restock: false,
   });
   pay(thu, 6, 8_000_000, "cash");
   pay(bien, 5, 13_000_000, "bank", "Chuyển khoản đợt 1");
@@ -719,6 +828,8 @@ export function sampleData(sellers: number[] = []): Data {
   });
   sell(moc, 1, take(interlock, "Hồng đào", 2, 97_000));
   addSampleOrders(d);
+  addSampleCards(d);
+  d.products.forEach(numberColors);
   addSampleDocs(d);
   addSamplePrices(d);
   // Hàng mẫu nhập hết vào kho đầu; rải các mã sang những kho còn lại để thấy tồn theo từng kho.

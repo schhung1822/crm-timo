@@ -48,6 +48,7 @@ import {
   fabricInput,
   fabricUsage,
   priceHistory,
+  renameTwin,
   saveFabric,
   type FabricColor,
   type FabricInput,
@@ -396,6 +397,8 @@ function ScanSummary({
   const colors = [
     report.added > 0 &&
       `thêm ${report.added} màu${report.fresh ? `, trong đó ${report.fresh} màu mới sẽ vào Bảng màu chung khi lưu` : ""}`,
+    report.split > 0 &&
+      `${report.split} màu trùng tên với màu khác nên được đặt tên riêng kèm mã, xem ở bảng màu bên dưới`,
     report.coded > 0 && `ghi mã cho ${report.coded} màu đã có`,
     report.skipped.length > 0 &&
       `bỏ qua ${report.skipped.length} màu đã có trong vải này (${report.skipped
@@ -480,6 +483,7 @@ function ScanSummary({
 function ColorRow({
   color: c,
   listed,
+  twin,
   stock,
   problem,
   onChange,
@@ -488,6 +492,8 @@ function ColorRow({
   color: FabricColor;
   /** Màu cùng tên trong danh sách màu dùng chung, nếu có */
   listed: PaletteColor | undefined;
+  /** Màu có sẵn mang đúng tên AI đọc được nhưng trông khác, nên dòng này đã được đặt tên riêng */
+  twin: PaletteColor | undefined;
   stock: number;
   problem: string | undefined;
   onChange: (patch: Partial<FabricColor>) => void;
@@ -560,6 +566,20 @@ function ColorRow({
           <XIcon />
         </Button>
       </div>
+      {twin && twin.name !== name && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pb-1 text-xs text-muted-foreground">
+          <span>Trên ảnh khác với màu</span>
+          <Swatch hex={twin.hex} className="size-4" />
+          <span>{twin.name} đang có.</span>
+          <button
+            type="button"
+            className="font-medium text-primary underline-offset-3 outline-none hover:underline focus-visible:underline"
+            onClick={() => onChange({ name: twin.name, twin: undefined })}
+          >
+            Dùng màu có sẵn
+          </button>
+        </div>
+      )}
       {problem && <p className="pb-1 text-xs text-destructive">{problem}</p>}
     </li>
   );
@@ -593,7 +613,16 @@ function FabricForm({
   const [removing, setRemoving] = useState(false);
   // Ảnh chọn lúc thêm vải mới: vải chưa có trong bảng nên giữ tạm, bấm Thêm vải mới lưu.
   const [drafts, setDrafts] = useState<File[]>([]);
-  const set = (patch: Partial<FabricInput>) => setForm((f) => ({ ...f, ...patch }));
+  const set = (patch: Partial<FabricInput>) =>
+    setForm((f) => {
+      const next = { ...f, ...patch };
+      // Tên màu tự đặt theo mã vải ("Xanh ngọc W102-05") đi theo khi sửa mã vải.
+      if (patch.code !== undefined && patch.code !== f.code)
+        next.colors = next.colors.map((c) =>
+          renameTwin(c, { fabric: f.code, code: c.code }, { fabric: next.code, code: c.code }),
+        );
+      return next;
+    });
   const costCny = parseQty(cost);
   const fx = lastFxRate(data);
   const suppliers: PartyOption[] = partiesOf(data, "fabric").map((s) => ({ ...s, detail: s.note }));
@@ -730,7 +759,13 @@ function FabricForm({
   const setColor = (at: number, patch: Partial<FabricColor>) =>
     setForm((f) => ({
       ...f,
-      colors: f.colors.map((c, i) => (i === at ? { ...c, ...patch } : c)),
+      colors: f.colors.map((c, i) => {
+        if (i !== at) return c;
+        const next = { ...c, ...patch };
+        return patch.code === undefined
+          ? next
+          : renameTwin(next, { fabric: f.code, code: c.code }, { fabric: f.code, code: next.code });
+      }),
     }));
   const addColor = (name: string) =>
     setForm((f) =>
@@ -1037,6 +1072,12 @@ function FabricForm({
                       key={i}
                       color={c}
                       listed={findColor(data, c.name)}
+                      // Vải này đã có dòng khác dùng màu có sẵn đó thì không gợi ý đổi về nữa.
+                      twin={
+                        c.twin && !form.colors.some((x) => x !== c && fold(x.name) === fold(c.twin!))
+                          ? findColor(data, c.twin)
+                          : undefined
+                      }
                       stock={product ? colorStock(data, product, c.name) : 0}
                       problem={problems.get(i)}
                       onChange={(patch) => setColor(i, patch)}

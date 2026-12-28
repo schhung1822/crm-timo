@@ -10,20 +10,24 @@ import {
   PackagePlusIcon,
   PencilIcon,
   SplitIcon,
+  Trash2Icon,
   TruckIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { Confirm, Field, goldButton } from "@/components/app/bits";
 import { MentionInput, MentionText } from "@/components/app/mention-input";
 import { StagePicker } from "@/components/app/stage";
-import { DocumentDialog } from "@/components/app/documents";
-import { useCanEdit, useHasEdit } from "@/components/app/access";
+import { DocumentDialog, type DocRef } from "@/components/app/documents";
+import { useCanEdit, useCanSee, useHasEdit } from "@/components/app/access";
 import { PhotoGallery } from "@/components/app/photo-gallery";
 import { mentionable, mentionedIds } from "@/lib/mentions";
 import { orderBranchName } from "@/lib/places";
 import { staffName, useOrderStaff, useStaff } from "@/lib/staff";
+import { ReturnDialog } from "@/components/app/return-dialog";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle, usePhone } from "@/components/ui/dialog";
+import { orderLineColor } from "@/lib/fabrics";
 import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
   addProof,
@@ -47,13 +51,15 @@ import {
   qtyNum,
   removeLogPhoto,
   slipDraftOf,
+  baseNo,
+  splitConflict,
   splitFamily,
-  splitRoot,
   stageLabel,
   UNIT_LABEL,
 } from "@/lib/orders";
 import { deletePhotos } from "@/lib/photos";
 import { lineCostVnd, orderEconomics } from "@/lib/profit";
+import { orderReturns, reasonText, returnSize } from "@/lib/queries";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
@@ -61,6 +67,7 @@ import type { Order, PartyKind, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { OrderSlip, OrderSlipDialog, SlipActions, SlipThumb } from "./order-slip";
 import { SplitDialog } from "./split-dialog";
+import { SplitLines } from "./split-lines";
 import { SupplyDialog } from "./supply-dialog";
 
 function time(iso: string) {
@@ -70,6 +77,8 @@ function time(iso: string) {
 }
 
 const figures = "grid grid-cols-[1fr_auto] gap-y-1.5 [&_dd]:text-right [&_dt]:text-muted-foreground";
+
+const footButton = "h-10 max-md:h-12 max-md:min-w-0 max-md:flex-1 max-md:flex-col max-md:gap-0.5 max-md:text-xs";
 
 export function OrderDetail({
   order: o,
@@ -98,9 +107,11 @@ export function OrderDetail({
   const [supplying, setSupplying] = useState(false);
   const can = useCanEdit();
   const hasEdit = useHasEdit();
+  const sees = useCanSee();
   const who = useOrderStaff()(o);
   const edit = can("orders");
-  const [slipId, setSlipId] = useState<number | null>(null);
+  const [doc, setDoc] = useState<DocRef | null>(null);
+  const [returning, setReturning] = useState(false);
   const [text, setText] = useState("");
   // Nhắc tên trong nhật ký: những người mở được đơn này, trừ chính người đang ghi.
   const me = useSessionUser();
@@ -120,8 +131,15 @@ export function OrderDetail({
   // Hàng mới về một phần thì nhắc tách phần đã về thành đơn riêng, để khách thanh toán trước.
   const partial = edit && arrivedPart(data, o) !== null;
   const family = splitFamily(data, o);
+  // Các đơn tách đã cùng bước mà khác nhà cung cấp, tỷ giá… thì không tự gộp được: nói rõ vì sao.
+  const conflict = family.length > 0 ? splitConflict([o, ...family]) : null;
   const slips = data.slips.filter((s) => s.orderId === o.id);
+  const customer = data.customers.find((c) => c.id === o.customerId);
   const shipped = slips.reduce((n, s) => n + s.total, 0);
+  // Khách chỉ trả được hàng đã xuất, nên nút trả hàng có từ lúc đơn có phiếu xuất tới cả sau khi hoàn thành.
+  const returns = orderReturns(data, o.id);
+  const returned = returns.reduce((n, r) => n + r.amount, 0);
+  const canReturn = slips.length > 0 && !!customer && hasEdit("debt");
   const open = o.stage !== "done";
   // Kho có hàng cho đơn: cây đã về đang giữ, hoặc hàng bán tự do trùng mã và màu.
   const exportable = open && slipDraftOf(data, o).length > 0;
@@ -139,9 +157,8 @@ export function OrderDetail({
   const payable = orderPayable(data, o);
   const carrier = data.suppliers.find((s) => s.id === o.carrierId);
   const freight = orderPayable(data, o, "shipping");
-  const customer = data.customers.find((c) => c.id === o.customerId);
-  // Tỷ giá, chi phí khác và lãi tạm tính của đơn. Đơn chỉ có nhà cung cấp thì nằm trong ô nhà cung cấp như trước;
-  // đơn có thêm đơn vị vận chuyển thì đứng riêng sau hai ô phải trả, vì lãi đã trừ cả tiền vải lẫn cước.
+  // Cách ra lãi tạm tính của đơn, cùng số với trang Báo cáo. Đứng riêng sau các ô phải trả, vì lãi đã trừ cả tiền vải
+  // lẫn cước, và đơn lấy hàng trong kho không có nhà cung cấp cũng có lãi. Chỉ người xem được giá nhập mới thấy.
   const profitRows = (
     <>
       {o.fxRate > 0 && (
@@ -153,6 +170,25 @@ export function OrderDetail({
               {o.fxFinal ? "Theo số thực trả" : "Tạm tính, chưa chốt"}
             </span>
           </dd>
+        </>
+      )}
+      {eco.profit !== null && (
+        <>
+          <dt>Doanh thu</dt>
+          <dd>
+            {money(eco.revenue!)}
+            {eco.settled && slips.length > 0 && (
+              <span className="block text-muted-foreground">Theo phiếu xuất, đã trừ hàng trả</span>
+            )}
+          </dd>
+          <dt>Tiền vải</dt>
+          <dd>{money(eco.cost!)}</dd>
+          {eco.shipping > 0 && (
+            <>
+              <dt>Cước vận chuyển</dt>
+              <dd>{money(eco.shipping)}</dd>
+            </>
+          )}
         </>
       )}
       {o.otherCost > 0 && (
@@ -171,9 +207,13 @@ export function OrderDetail({
                 ({(eco.margin * 100).toFixed(1).replace(".", ",")}%)
               </span>
             )}
-            {(eco.estimated || eco.provisional) && (
+            {(eco.estimated || eco.provisional || eco.assumed) && (
               <span className="block font-normal text-muted-foreground">
-                {[eco.estimated && "số ký ước tính", eco.provisional && "tỷ giá chưa chốt"]
+                {[
+                  eco.estimated && "số ký ước tính",
+                  eco.provisional && "tỷ giá chưa chốt",
+                  eco.assumed && "giá nhập ước tính",
+                ]
                   .filter(Boolean)
                   .join(", ")}
               </span>
@@ -183,11 +223,12 @@ export function OrderDetail({
       )}
     </>
   );
+  const branch = orderBranchName(data, o);
   const hasProfitRows = o.fxRate > 0 || o.otherCost > 0 || eco.profit !== null;
 
   return (
     <>
-      <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
+      <DialogHeader className="border-b p-4 pr-12 max-md:gap-1 max-md:px-3 max-md:pt-1 max-md:pb-2.5">
         <DialogTitle className="text-lg font-semibold">{o.customer}</DialogTitle>
         <DialogDescription>
           {o.no}, đặt ngày {date(o.date)}
@@ -206,17 +247,17 @@ export function OrderDetail({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:gap-8">
+      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 max-md:gap-3 max-md:p-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:gap-8">
         <div className="flex min-w-0 flex-col gap-3 md:sticky md:top-0">
           {phone ? (
             <button
               type="button"
               aria-label={`Xem phiếu đặt hàng ${o.no} đầy đủ`}
               onClick={() => setSlipOpen(true)}
-              className="relative block aspect-video w-full overflow-hidden rounded-xl border bg-white text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="relative block aspect-5/2 w-full overflow-hidden rounded-xl border bg-white text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <SlipThumb order={o} className="w-full" />
-              <span className="absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-white via-white/85 to-transparent pt-12 pb-2.5">
+              <span className="absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-white via-white/85 to-transparent pt-8 pb-2">
                 <span className="flex items-center gap-1.5 rounded-full bg-foreground/85 px-3 py-1.5 text-xs font-medium text-background">
                   <Maximize2Icon className="size-3.5" />
                   Bấm để xem phiếu đầy đủ
@@ -233,8 +274,8 @@ export function OrderDetail({
           )}
         </div>
 
-        <div className="flex min-w-0 flex-col gap-5">
-          <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3 md:gap-5">
+          <div className="flex flex-col gap-2 md:gap-3">
             <Field label="Trạng thái">
               {(id) => (
                 <StagePicker id={id} value={o.stage} onChange={onMove} disabled={!edit} />
@@ -247,13 +288,15 @@ export function OrderDetail({
               </Button>
             )}
             <LabelChips ids={o.labels} />
-            {orderBranchName(data, o) && (
-              <p className="text-muted-foreground">Chi nhánh: {orderBranchName(data, o)}</p>
+            {(branch || who) && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground md:flex-col md:gap-y-3">
+                {branch && <p>Chi nhánh: {branch}</p>}
+                {who && <p>Người phụ trách: {who}</p>}
+              </div>
             )}
-            {who && <p className="text-muted-foreground">Người phụ trách: {who}</p>}
             {family.length > 0 && (
               <p className="text-muted-foreground">
-                {o.splitFrom === null ? "Đã tách ra: " : "Đơn tách, cùng nhóm với: "}
+                Tách từ {baseNo(o.no)}, cùng với:{" "}
                 {family.map((x, i) => (
                   <Fragment key={x.id}>
                     {i > 0 && ", "}
@@ -264,10 +307,12 @@ export function OrderDetail({
                     >
                       {x.no}
                     </button>{" "}
-                    ({x.id === splitRoot(o) ? "đơn gốc, " : ""}
-                    {stageLabel(x.stage).toLowerCase()})
+                    ({stageLabel(x.stage).toLowerCase()})
                   </Fragment>
                 ))}
+                {conflict
+                  ? `. Chưa tự gộp lại được vì hai bên khác ${conflict}: sửa cho giống nhau rồi mới chuyển về cùng trạng thái.`
+                  : ". Khi các đơn được chuyển về cùng một trạng thái thì tự gộp lại."}
               </p>
             )}
             {open && !unpaid && paid.length > 0 && (
@@ -281,7 +326,7 @@ export function OrderDetail({
             <section className="flex flex-col gap-3 rounded-xl border p-3">
               <div>
                 <h3 className="font-semibold">Ảnh xác minh</h3>
-                <p className="text-muted-foreground">
+                <p className="text-muted-foreground max-md:hidden">
                   Cho bước “{stageLabel(o.stage)}”, không bắt buộc. Chụp xong ảnh nằm ở Nhật ký bên dưới.
                 </p>
               </div>
@@ -346,7 +391,7 @@ export function OrderDetail({
                   <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => setSlipId(s.id)}
+                      onClick={() => setDoc({ kind: "slip", id: s.id })}
                       className="flex w-full justify-between gap-3 py-2 text-left outline-none hover:underline focus-visible:underline"
                     >
                       <span>
@@ -356,9 +401,34 @@ export function OrderDetail({
                     </button>
                   </li>
                 ))}
+                {returns.map((r) => (
+                  <li key={r.id}>
+                    <button
+                      type="button"
+                      onClick={() => setDoc({ kind: "return", id: r.id })}
+                      className="flex w-full justify-between gap-3 py-2 text-left outline-none hover:underline focus-visible:underline"
+                    >
+                      <span>
+                        Khách trả phiếu {r.no}, {date(r.date)}
+                        <span className="block text-muted-foreground">
+                          {[
+                            returnSize(r.items),
+                            reasonText(r) || r.note,
+                            r.restocked ? "đã về tồn kho" : "không nhập kho",
+                          ]
+                            .filter(Boolean)
+                            .join(", ")}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-medium whitespace-nowrap text-warning">
+                        −{money(r.amount)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
               </ul>
             )}
-            {open && (
+            {(open || canReturn) && (
               <div className="flex flex-wrap gap-2">
                 {exportable && hasEdit("export") && (
                   <Link
@@ -373,7 +443,13 @@ export function OrderDetail({
                     Xuất cho khách
                   </Link>
                 )}
-                {edit && (
+                {canReturn && (
+                  <Button variant="outline" className="h-10" onClick={() => setReturning(true)}>
+                    <Undo2Icon />
+                    Khách trả hàng
+                  </Button>
+                )}
+                {open && edit && (
                   <Button variant="outline" className="h-10" onClick={onReceive}>
                     <PackagePlusIcon />
                     Nhập hàng về
@@ -398,7 +474,7 @@ export function OrderDetail({
                     <li key={i} className="flex justify-between gap-4 py-2.5">
                       <span className="min-w-0">
                         <span className="font-medium">
-                          {[l.product, l.color].filter(Boolean).join(", ")}
+                          {[l.product, orderLineColor(data, l)].filter(Boolean).join(", ")}
                         </span>
                         <span className="block text-muted-foreground">
                           {[
@@ -431,6 +507,11 @@ export function OrderDetail({
                     </li>
                   );
                 })}
+                {family.length > 0 && (
+                  <li className="py-2.5">
+                    <SplitLines order={o} className="not-first:mt-2" />
+                  </li>
+                )}
               </ul>
             )}
             <dl className={cn(figures, "mt-3")}>
@@ -441,7 +522,15 @@ export function OrderDetail({
               {slips.length > 0 ? (
                 <>
                   <dt>Đã xuất cho khách</dt>
-                  <dd className="text-lg font-semibold">{money(shipped)}</dd>
+                  <dd className={cn(!returned && "text-lg font-semibold")}>{money(shipped)}</dd>
+                  {returned > 0 && (
+                    <>
+                      <dt>Khách trả lại</dt>
+                      <dd>−{money(returned)}</dd>
+                      <dt>Tiền hàng sau khi trả</dt>
+                      <dd className="text-lg font-semibold">{money(shipped - returned)}</dd>
+                    </>
+                  )}
                 </>
               ) : (
                 total !== null && (
@@ -510,7 +599,6 @@ export function OrderDetail({
                     <dd className="font-semibold">{money(Math.abs(payable.left))}</dd>
                   </>
                 )}
-                {!carrier && profitRows}
               </dl>
               {can("suppliers") && (
                 <div className="flex flex-wrap gap-2">
@@ -563,7 +651,7 @@ export function OrderDetail({
               )}
             </section>
           )}
-          {carrier && hasProfitRows && (
+          {sees("suppliers") && hasProfitRows && (
             <section className="flex flex-col gap-3 rounded-xl border p-3">
               <div>
                 <h3 className="font-semibold">Tỷ giá và lãi của đơn</h3>
@@ -668,35 +756,64 @@ export function OrderDetail({
               ))}
             </ol>
           </section>
-
-          {edit && (
-            <div className="flex flex-wrap gap-2 border-t pt-4">
-              <Button variant="outline" className="h-10" onClick={onEdit}>
-                <PencilIcon />
-                Sửa đơn
-              </Button>
-              {open && o.lines.length > 0 && (
-                <Button variant="outline" className="h-10" onClick={() => setSplitting(true)}>
-                  <SplitIcon />
-                  Tách đơn
-                </Button>
-              )}
-              <Button variant="outline" className="h-10" onClick={onCopy}>
-                <CopyIcon />
-                Đặt lại như đơn này
-              </Button>
-              <Button variant="destructive" className="h-10" onClick={() => setAsking(true)}>
-                Xoá đơn
-              </Button>
-            </div>
-          )}
         </div>
       </div>
 
+      {/* Nằm ngoài vùng cuộn nên luôn thấy. Điện thoại: một hàng nút đều nhau, biểu tượng trên chữ ngắn. */}
+      {edit && (
+        <div className="flex shrink-0 gap-2 border-t bg-muted/50 p-3 max-md:gap-1.5 max-md:px-2 max-md:py-1.5 md:justify-end md:px-4">
+          <Button
+            variant="destructive"
+            className={cn(footButton, "max-md:order-last md:mr-auto")}
+            aria-label="Xoá đơn"
+            onClick={() => setAsking(true)}
+          >
+            <Trash2Icon />
+            {phone ? "Xoá" : "Xoá đơn"}
+          </Button>
+          <Button
+            variant="outline"
+            className={footButton}
+            aria-label="Đặt lại như đơn này"
+            onClick={onCopy}
+          >
+            <CopyIcon />
+            {phone ? "Đặt lại" : "Đặt lại như đơn này"}
+          </Button>
+          {open && o.lines.length > 0 && (
+            <Button
+              variant="outline"
+              className={footButton}
+              aria-label="Tách đơn"
+              onClick={() => setSplitting(true)}
+            >
+              <SplitIcon />
+              {phone ? "Tách" : "Tách đơn"}
+            </Button>
+          )}
+          <Button variant="outline" className={footButton} aria-label="Sửa đơn" onClick={onEdit}>
+            <PencilIcon />
+            {phone ? "Sửa" : "Sửa đơn"}
+          </Button>
+        </div>
+      )}
+
       <DocumentDialog
-        doc={slipId === null ? null : { kind: "slip", id: slipId }}
-        onClose={() => setSlipId(null)}
+        doc={doc}
+        onClose={() => setDoc(null)}
       />
+      {customer && (
+        <ReturnDialog
+          open={returning}
+          onOpenChange={setReturning}
+          customer={customer}
+          order={o}
+          onDone={(next) => {
+            setReturning(false);
+            setDoc(next);
+          }}
+        />
+      )}
       <OrderSlipDialog order={slipOpen ? o : null} onClose={() => setSlipOpen(false)} />
       <SupplyDialog order={supplying ? o : null} onClose={() => setSupplying(false)} />
       <SplitDialog

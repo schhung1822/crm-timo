@@ -360,6 +360,26 @@ export async function orderHeads(ids: number[]): Promise<Map<number, OrderHead>>
   return out;
 }
 
+/**
+ * Đơn tách vừa gộp vào đơn gốc (`merged`: đơn bị gộp → đơn gốc): nhật ký của nó nhập vào đơn gốc, nên cộng số mục đã có
+ * để các lần nhắc tên cũ không bị báo lại. Đơn bị gộp vừa chuyển bước thì coi như đơn gốc chuyển bước, để vẫn có báo.
+ */
+export function mergeHeads(
+  before: Map<number, OrderHead>,
+  merged: Map<number, number>,
+  upserts: unknown[],
+): Map<number, OrderHead> {
+  for (const [id, rootId] of merged) {
+    const part = before.get(id);
+    const root = before.get(rootId);
+    const next = upserts.map(orderHead).find((o) => o?.id === rootId);
+    if (!part || !root || !next) continue;
+    root.logCount += part.logCount;
+    if (root.stage === next.stage) root.stage = part.stage;
+  }
+  return before;
+}
+
 /** Báo những thay đổi của đơn đặt hàng trong một lần ghi sổ vừa xong (xem `orderNotices`). */
 export async function notifyOrders(
   actor: Pick<SessionUser, "id" | "displayName">,

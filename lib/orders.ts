@@ -184,6 +184,32 @@ export const orderLineText = (l: OrderLine) =>
     .filter(Boolean)
     .join(", ");
 
+/**
+ * Tóm tắt hàng của đơn cho thẻ và bảng, vd "2 mã, 3 màu, 11 cây". Màu đếm theo từng mã: hai mã cùng có màu đen là
+ * hai màu, vì là hai loại vải khác nhau. Đơn đặt lẫn cây, ký, mét thì ghi tổng của từng đơn vị.
+ */
+export function orderSummary(lines: Pick<OrderLine, "product" | "color" | "qty" | "unit">[]) {
+  const codes = new Set<string>();
+  const colors = new Set<string>();
+  const totals: Partial<Record<Unit, number>> = {};
+  for (const l of lines) {
+    const code = fold(l.product.trim());
+    const color = fold(l.color.trim());
+    if (code) codes.add(code);
+    if (color) colors.add(`${code}|${color}`);
+    if (l.qty > 0) totals[l.unit] = (totals[l.unit] ?? 0) + l.qty;
+  }
+  return [
+    codes.size > 0 && `${codes.size} mã`,
+    colors.size > 0 && `${colors.size} màu`,
+    ...(Object.keys(UNIT_LABEL) as Unit[]).map(
+      (u) => totals[u] && `${qtyNum(totals[u])} ${UNIT_LABEL[u]}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** Lúc đơn vào trạng thái hiện tại, để đơn mới chuyển nằm trên cùng. */
 export const movedAt = (o: Order) => o.log.findLast((x) => x.stage)?.at ?? "";
 
@@ -195,6 +221,14 @@ export function findProduct(d: Data, text: string) {
   if (!t) return undefined;
   return d.products.find((p) => fold(p.code) === t || fold(`${p.code} ${p.fabric}`) === t);
 }
+
+/**
+ * Mã này đặt hàng được không: phải có trong Bảng thông tin vải. Đơn cũ đang sửa mà đã ghi sẵn một mã ngoài bảng
+ * thì được giữ mã đó, để vẫn sửa được cọc, ghi chú hay số lượng.
+ */
+export const canOrder = (d: Data, product: string, was?: Pick<Order, "lines"> | null) =>
+  !!findProduct(d, product) ||
+  !!was?.lines.some((l) => fold(l.product.trim()) === fold(product.trim()));
 
 /**
  * Cây trong kho mà một dòng của đơn lấy được. Dòng không ghi màu thì tính mọi màu.
@@ -408,6 +442,10 @@ function build(d: Data, input: OrderInput, was?: Order) {
   for (const l of lines) {
     need(l.product, "Có dòng chưa nhập sản phẩm.");
     need(
+      canOrder(d, l.product, was),
+      `Mã ${l.product} chưa có trong Bảng thông tin vải nên chưa đặt được. Hãy chọn mã khác, hoặc thêm vải này vào bảng trước.`,
+    );
+    need(
       !Number.isNaN(l.qty) && !Number.isNaN(l.actual),
       `${l.product}: số lượng chưa đúng. Ví dụ 2, 110,5 hoặc 2.000.`,
     );
@@ -469,6 +507,16 @@ function setStage(d: Data, order: Order, stage: Stage) {
   if (stage === "done") for (const r of heldRolls(d, order.id)) r.orderId = null;
 }
 
+/**
+ * Chuyển bước một đơn. Đơn tách mà nhờ vậy cả nhóm về lại cùng một trạng thái thì các đơn tự gộp làm một (xem
+ * `rejoin`). Trả về đơn còn lại sau khi chuyển: chính đơn này, hoặc đơn đã gộp.
+ */
+function changeStage(d: Data, order: Order, stage: Stage) {
+  if (order.stage === stage) return order;
+  setStage(d, order, stage);
+  return rejoin(d, order);
+}
+
 export function createOrder(d: Data, input: OrderInput) {
   need(input.stage !== "done", "Đơn mới chưa thể Hoàn thành: cần ảnh thanh toán của khách trước.");
   const order: Order = {
@@ -497,9 +545,16 @@ export function updateOrder(d: Data, id: number, input: OrderInput) {
   const { stage, ...next } = build(d, input, order);
   needPayment(order, stage);
   Object.assign(order, next);
-  setStage(d, order, stage);
   syncDeposit(d, order, input.depositMethod, today());
-  return order;
+  // Các đơn tách vẫn là một đơn của khách: khách, người phụ trách và chi nhánh đi cùng nhau, để còn gộp lại được.
+  for (const x of splitFamily(d, order)) {
+    x.customer = order.customer;
+    x.customerId = order.customerId;
+    x.staffId = order.staffId;
+    x.branchId = order.branchId;
+    for (const r of d.receipts) if (r.orderId === x.id) r.customerId = order.customerId;
+  }
+  return changeStage(d, order, stage);
 }
 
 export function moveOrder(
@@ -519,8 +574,7 @@ export function moveOrder(
   const order = find(d, id);
   if (payment.length) addProof(d, id, "done", payment);
   if (!trusted) needPayment(order, stage);
-  setStage(d, order, stage);
-  return order;
+  return changeStage(d, order, stage);
 }
 
 /** Tỷ giá đồng/¥ gần nhất đã chốt cho một đơn, để điền sẵn cho đơn sau; chưa có thì lấy mặc định ở Cài đặt. */
@@ -703,8 +757,13 @@ export function deleteOrder(d: Data, id: number) {
   d.orders = d.orders.filter((o) => o !== order);
   d.receipts = d.receipts.filter((r) => r.orderId !== id);
   for (const r of d.rolls) if (r.orderId === id) r.orderId = null;
-  // Xoá đơn gốc thì các đơn đã tách ra từ nó thành đơn thường.
-  for (const o of d.orders) if (o.splitFrom === id) o.splitFrom = null;
+  // Xoá đơn gốc của một nhóm tách thì đơn kế tiếp làm gốc; nhóm chỉ còn một đơn thì đơn đó lấy lại số ban đầu.
+  const left = d.orders.filter((o) => splitRoot(o) === splitRoot(order)).sort((a, b) => a.id - b.id);
+  if (order.splitFrom === null)
+    left.forEach((o, i) => {
+      o.splitFrom = i ? left[0].id : null;
+    });
+  if (left.length === 1 && left[0].splitFrom === null) left[0].no = baseNo(left[0].no);
   return order;
 }
 
@@ -747,14 +806,135 @@ export function splitFamily(d: Data, o: Pick<Order, "id" | "splitFrom">) {
     .sort((a, b) => Number(b.id === root) - Number(a.id === root) || a.id - b.id);
 }
 
-/** Đơn gốc mà một đơn được tách ra; undefined với đơn thường, hoặc khi người xem không mở được đơn gốc. */
-export const splitSource = (d: Data, o: Pick<Order, "splitFrom">) =>
-  o.splitFrom === null ? undefined : d.orders.find((x) => x.id === o.splitFrom);
+/** Số đơn ban đầu, bỏ chữ cái của đơn tách: "DH0013A" và "DH0013B" đều là "DH0013". */
+export const baseNo = (no: string) => no.replace(/(\d)[A-Z]$/, "$1");
 
-/** Số đơn in trên phiếu và thẻ đơn: đơn tách thì kèm số đơn gốc, để khách đối chiếu với đơn đã đặt. */
-export function orderNoText(d: Data, o: Pick<Order, "no" | "splitFrom">) {
-  const source = splitSource(d, o);
-  return source ? `${o.no} (tách từ ${source.no})` : o.no;
+/**
+ * Số của hai đơn sau khi tách `order`: phần ở lại (`keep`) và đơn mới (`made`). DH0013 tách ra DH0013A và DH0013B;
+ * tách tiếp DH0013A thì đơn đó giữ số, đơn mới lấy chữ cái kế tiếp của cả nhóm là DH0013C.
+ */
+export function splitNos(d: Data, order: Order) {
+  const parts = [order, ...splitFamily(d, order)];
+  const base = baseNo((parts.find((x) => x.splitFrom === null) ?? order).no);
+  const lettered = (no: string) => no !== base && baseNo(no) === base;
+  let last = Math.max(
+    64,
+    ...parts.filter((x) => lettered(x.no)).map((x) => x.no.charCodeAt(base.length)),
+  );
+  const next = () => {
+    need(last < 90, `Đơn ${base} đã tách quá nhiều lần, không tách thêm được.`);
+    return base + String.fromCharCode(++last);
+  };
+  const keep = lettered(order.no) ? order.no : next();
+  return { keep, made: next() };
+}
+
+/** Câu ghi dưới mã sản phẩm của phần hàng nằm ở đơn tách khác: "Ở đơn DH0013B, chờ hàng về". */
+export const splitNote = (o: Pick<Order, "no" | "stage">) =>
+  `Ở đơn ${o.no}, ${
+    o.stage === "done" ? "đã hoàn thành" : o.stage === "arrived" ? "hàng đã về" : "chờ hàng về"
+  }`;
+
+/**
+ * Vì sao các đơn tách không gộp lại được: một đơn chỉ có một nhà cung cấp, một đơn vị vận chuyển và một tỷ giá, gộp
+ * hai số khác nhau thì tiền đã chốt của một bên sẽ sai. Bên nào chưa ghi thì không tính là khác. null là gộp được.
+ */
+export function splitConflict(parts: Order[]): string | null {
+  const differ = (pick: (o: Order) => number | null) =>
+    new Set(parts.map(pick).filter(Boolean)).size > 1;
+  const what = [
+    differ((o) => o.customerId) && "khách hàng",
+    differ((o) => o.supplierId) && "nhà cung cấp",
+    differ((o) => o.carrierId) && "đơn vị vận chuyển",
+    differ((o) => o.fxRate) && "tỷ giá",
+  ].filter(Boolean);
+  return what.length ? what.join(", ") : null;
+}
+
+/** Cộng các dòng của đơn tách vào đơn gốc: dòng cùng hàng, cùng giá thì cộng số, khác thì xếp cạnh dòng cùng mã. */
+function joinLines(into: OrderLine[], from: OrderLine[]) {
+  const same = (a: OrderLine, b: OrderLine) =>
+    fold(a.product) === fold(b.product) &&
+    fold(a.color) === fold(b.color) &&
+    (["unit", "per", "price", "cost", "costCny", "shipCny"] as const).every((k) => a[k] === b[k]);
+  for (const l of from) {
+    const mine = into.find((x) => same(x, l));
+    if (mine) {
+      mine.qty = sumKg([mine.qty, l.qty]);
+      mine.actual = sumKg([mine.actual, l.actual]);
+      continue;
+    }
+    const at = into.findLastIndex((x) => fold(x.product) === fold(l.product));
+    into.splice(at < 0 ? into.length : at + 1, 0, { ...l });
+  }
+}
+
+/** Nhật ký của đơn gốc sau khi gộp: thêm nhật ký của các đơn tách, ghi rõ của đơn nào, theo thứ tự thời gian. */
+function joinLogs(root: Order, others: Order[]): Order["log"] {
+  const moved = movedAt(root);
+  const added = others.flatMap((x) => {
+    const lastStage = x.log.findLastIndex((e) => e.stage);
+    // Mục đầu là lúc tách ra, đơn gốc đã ghi rồi. Các lần đổi bước chỉ còn là ghi chú, để không lẫn với các bước
+    // của đơn gốc; riêng lần cuối (đã cùng bước với đơn gốc) thì giữ nếu xảy ra sau, vì đó là lúc cả đơn tới bước này.
+    return x.log.slice(1).map((e, i): Order["log"][number] => {
+      if (!e.stage) return e.text ? { ...e, text: `${x.no}: ${e.text}` } : e;
+      if (i + 1 === lastStage && e.at > moved) return e;
+      return { at: e.at, text: `${x.no}: chuyển sang ${stageLabel(e.stage)}` };
+    });
+  });
+  return [...root.log, ...added].sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/**
+ * Các đơn tách đã về lại cùng một trạng thái thì gộp làm một, lấy lại số đơn ban đầu. Hàng, tiền cọc, phiếu thu cọc,
+ * phiếu xuất, cây đang giữ, các lần trả tiền, chi phí khác, ảnh và nhật ký đều dồn về đơn gốc. Trả về đơn gốc sau khi
+ * gộp, hoặc chính `order` khi chưa gộp: còn đơn ở trạng thái khác, hoặc hai bên khác nhau ở `splitConflict`.
+ * Chỉ gọi sau khi một đơn đổi bước: vừa tách xong thì hai đơn vốn đang cùng bước.
+ */
+function rejoin(d: Data, order: Order): Order {
+  const parts = [order, ...splitFamily(d, order)];
+  const root = parts.find((x) => x.splitFrom === null);
+  if (!root || parts.length < 2 || parts.some((x) => x.stage !== order.stage)) return order;
+  if (splitConflict(parts)) return order;
+  const others = parts.filter((x) => x !== root).sort((a, b) => a.id - b.id);
+  const ids = new Set(others.map((x) => x.id));
+  const nos = [root, ...others].map((x) => x.no);
+
+  root.log = joinLogs(root, others);
+  root.fxFinal = parts.every((x) => x.fxFinal || !x.fxRate) && parts.some((x) => x.fxFinal);
+  const notes = [root.note];
+  for (const x of others) {
+    joinLines(root.lines, x.lines);
+    root.supplierId ??= x.supplierId;
+    root.carrierId ??= x.carrierId;
+    root.fxRate ||= x.fxRate;
+    root.otherCost += x.otherCost;
+    root.deposit += x.deposit;
+    root.photos.push(...x.photos);
+    root.labels.push(...x.labels.filter((id) => !root.labels.includes(id)));
+    if (x.note && !notes.includes(x.note)) notes.push(x.note);
+  }
+  root.note = notes.filter(Boolean).join("\n");
+  root.no = baseNo(root.no);
+
+  // Mỗi đơn chỉ có một phiếu thu cọc: dồn tiền về phiếu của đơn gốc, tổng khách đã trả không đổi.
+  const deposits = d.receipts.filter(
+    (r) => r.orderId === root.id || (r.orderId !== null && ids.has(r.orderId)),
+  );
+  const kept = deposits.find((r) => r.orderId === root.id) ?? deposits[0];
+  if (kept) {
+    kept.amount = deposits.reduce((n, r) => n + r.amount, 0);
+    kept.orderId = root.id;
+    d.receipts = d.receipts.filter((r) => r === kept || !deposits.includes(r));
+  }
+  for (const list of [d.rolls, d.slips, d.payments])
+    for (const x of list) if (x.orderId !== null && ids.has(x.orderId)) x.orderId = root.id;
+  d.orders = d.orders.filter((o) => !ids.has(o.id));
+  root.log.push({
+    at: now(),
+    text: `Gộp ${nos.join(", ")} thành ${root.no}, vì đã cùng ở bước ${stageLabel(root.stage)}`,
+  });
+  return root;
 }
 
 /** Tình hình hàng về của một dòng trong đơn, để biết tách được bao nhiêu. Số lượng tính theo đơn vị đặt của dòng. */
@@ -853,7 +1033,7 @@ export type SplitParts = {
   rolls: Roll[];
   /** Cây đi theo từng dòng của đơn mới, cùng thứ tự với `made` */
   madeRolls: Roll[][];
-  /** Hàng của đơn mới đã nằm đủ trong kho: gợi ý đưa đơn mới vào thẳng "Đã về chờ thanh toán" */
+  /** Hàng của đơn mới đã nhập kho đủ: đơn mới vào thẳng "Đã về chờ thanh toán" */
   arrived: boolean;
 };
 
@@ -926,15 +1106,16 @@ export function splitParts(d: Data, order: Order, moves: number[]): SplitParts {
  * khi phần còn lại chờ hàng. Đơn mới giữ nguyên khách, nhà cung cấp, đơn vị vận chuyển, tỷ giá, giá bán, giá nhập,
  * cước, người phụ trách, chi nhánh và ngày đặt; có phiếu, mã QR, ảnh thanh toán và phiếu xuất của riêng nó.
  *  - `moves`: số lượng tách của từng dòng (xem `splitParts`). Cây đang giữ đi theo sang đơn mới.
- *  - `arrived`: đơn mới vào thẳng cột "Đã về chờ thanh toán" hay ở cùng cột với đơn gốc; không ghi thì theo
- *    hàng trong kho (đã về đủ thì vào "Đã về").
+ *  - Đơn mới chỉ vào thẳng "Đã về chờ thanh toán" khi hàng của nó đã nhập kho đủ. Chưa thì ở cùng cột với đơn gốc,
+ *    hàng về vẫn phải qua bước Kiểm hàng về như mọi đơn.
+ *  - Số đơn: xem `splitNos`. Các đơn tách về lại cùng một trạng thái thì tự gộp (xem `rejoin`).
  *  - `deposit`: phần tiền cọc của đơn gốc chuyển sang đơn mới; phiếu thu cọc được chia lại theo, tổng không đổi.
  *  - Chi phí khác, ảnh, phiếu đã xuất và các lần trả tiền nhà cung cấp ở lại đơn gốc.
  */
 export function splitOrder(
   d: Data,
   id: number,
-  input: { moves: number[]; arrived?: boolean; deposit?: number },
+  input: { moves: number[]; deposit?: number },
 ) {
   const order = find(d, id);
   const parts = splitParts(d, order, input.moves);
@@ -947,11 +1128,14 @@ export function splitOrder(
       : `Đơn ${order.no} không có tiền cọc để chuyển.`,
   );
   const at = now();
-  const stage: Stage = (input.arrived ?? parts.arrived) ? "arrived" : order.stage;
+  const stage: Stage = isWaiting(order) && parts.arrived ? "arrived" : order.stage;
   const summary = parts.made.map(orderLineText).join("; ");
+  const was = order.no;
+  const nos = splitNos(d, order);
+  order.no = nos.keep;
   const made: Order = {
     id: nextId(d),
-    no: docNo("DH", ++d.seq.order),
+    no: nos.made,
     customer: order.customer,
     customerId: order.customerId,
     supplierId: order.supplierId,
@@ -972,7 +1156,7 @@ export function splitOrder(
     splitFrom: splitRoot(order),
     log: [
       { at, stage },
-      { at, text: `Tách từ ${order.no}: ${summary}` },
+      { at, text: `Tách từ ${was}: ${summary}` },
     ],
   };
   d.orders.push(made);
@@ -992,6 +1176,7 @@ export function splitOrder(
     at,
     text:
       `Tách sang ${made.no}: ${summary}` +
+      (was === order.no ? "" : `. Phần còn lại đổi số từ ${was} thành ${order.no}`) +
       (deposit > 0 ? `. Chuyển ${money(deposit)} tiền cọc sang đơn đó` : ""),
   });
   // Đơn gốc chỉ còn lại phần đã xuất cho khách: coi là đã giao xong, chờ thanh toán, như sau một phiếu xuất.
@@ -1093,8 +1278,9 @@ export function receiveOrder(d: Data, id: number, input: ReceiveInput) {
       (manyWarehouses(d) ? ` vào ${warehouseName(d, input.warehouseId)}` : "") +
       (gaps.length ? `. Lệch so với đơn: ${gaps.join("; ")}` : ""),
   });
-  if (input.move) setStage(d, order, "arrived");
-  return { order, rolls: all.length, kg: sumKg(all) };
+  // Đơn tách có thể vừa gộp lại, nên trả về đơn còn trong sổ.
+  const left = input.move ? changeStage(d, order, "arrived") : order;
+  return { order: left, rolls: all.length, kg: sumKg(all) };
 }
 
 /**
@@ -1162,9 +1348,11 @@ export function createOrderSlip(d: Data, orderId: number, input: SlipInput) {
   const shipped =
     order.stage !== "done" && heldRolls(d, orderId).length === 0 && !partlyShipped(d, order);
   const done = shipped && paymentProofs(order).length > 0;
-  if (done) setStage(d, order, "done");
-  else if (shipped && stageIndex(order.stage) < stageIndex("arrived")) setStage(d, order, "arrived");
-  return { slip, done, awaiting: shipped && !done };
+  // Đơn tách có thể vừa gộp lại, nên trả về đơn còn trong sổ.
+  let left = order;
+  if (done) left = changeStage(d, order, "done");
+  else if (shipped && isWaiting(order)) left = changeStage(d, order, "arrived");
+  return { slip, done, awaiting: shipped && !done, order: left };
 }
 
 /** Đơn lưu từ bản trước: gắn với khách trong danh sách và đưa tiền cọc vào công nợ. */

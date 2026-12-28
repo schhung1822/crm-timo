@@ -191,7 +191,7 @@ export function PlacesCard() {
           body={
             asked.kind === "branch"
               ? "Chỉ xoá được chi nhánh chưa có đơn đặt hàng nào. Kho của chi nhánh này trở thành kho dùng chung."
-              : "Chỉ xoá được kho đang trống và chưa có phiếu nhập, phiếu xuất nào."
+              : "Chỉ xoá được kho đang trống và chưa có phiếu nhập, xuất, trả hàng nào."
           }
           action="Xoá"
           onConfirm={() => remove(asked)}

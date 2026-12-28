@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { orderLineColor } from "@/lib/fabrics";
 import { money, num } from "@/lib/format";
 import {
   lastFxRate,
@@ -109,7 +110,7 @@ function SupplyForm({ order, close }: { order: Order; close: () => void }) {
       shipCny: readShips[i],
     })),
   };
-  const eco = orderEconomics(data, draft);
+  const eco = orderEconomics(data, draft, { strict: true });
   const drift = lastFx > 0 && fx > 0 ? Math.abs(fx - lastFx) / lastFx : 0;
 
   return (
@@ -244,7 +245,7 @@ function SupplyForm({ order, close }: { order: Order; close: () => void }) {
                   const l = order.lines[i];
                   const legacy = l.costCny === 0 && l.cost > 0;
                   const vnd = readCosts[i] > 0 && fx > 0 ? Math.round(readCosts[i] * fx) : 0;
-                  const label = [l.product, l.color].filter(Boolean).join(", ");
+                  const label = [l.product, orderLineColor(data, l)].filter(Boolean).join(", ");
                   return (
                     <label key={i} className="flex items-center justify-between gap-3 border-b p-2.5">
                       <span className="min-w-0">

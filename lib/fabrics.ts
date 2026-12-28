@@ -1,8 +1,17 @@
 import { need, newProduct } from "./actions";
-import { colorCode, findColor, saveColor } from "./colors";
+import { colorCode, findColor, saveColor, searchColors } from "./colors";
 import { fold } from "./format";
-import { findProduct } from "./orders";
-import type { Data, OrderLine, PriceChange, Product, Return, ReturnItem, SlipLine } from "./types";
+import { findProduct, orderLineText } from "./orders";
+import type {
+  Data,
+  OrderLine,
+  PaletteColor,
+  PriceChange,
+  Product,
+  Return,
+  ReturnItem,
+  SlipLine,
+} from "./types";
 
 /**
  * Bảng thông tin vải (mục Tài liệu): mỗi dòng là một mã vải (`Product`) kèm bảng màu của vải đó.
@@ -21,6 +30,11 @@ export type FabricColor = {
   hex?: string;
   /** Tên màu đúng như in trên ảnh, chỉ để người nhập đối chiếu, không lưu */
   original?: string;
+  /**
+   * Tên màu AI đọc được, khi tên đó đã là của một màu khác nên dòng này phải mang tên riêng có kèm mã (xem
+   * `twinName`). Để người nhập so hai màu và đổi về màu có sẵn nếu thật ra là một; không lưu.
+   */
+  twin?: string;
 };
 
 /** Mã màu riêng của vải như người dùng gõ hoặc AI đọc: bỏ dấu # và khoảng trắng, viết hoa. "01#" thành "01". */
@@ -32,6 +46,20 @@ export function colorCodeKey(s: string | null | undefined) {
   const code = cleanColorCode(s);
   return /^\d+$/.test(code) ? String(Number(code)) : code;
 }
+
+/** Tên riêng cho một màu trùng tên với màu khác, thêm mã vải và mã màu: "Xanh ngọc W102-05". */
+export const twinName = (name: string, fabric: string, code: string) =>
+  [name, [fabric.trim(), cleanColorCode(code)].filter(Boolean).join("-")].filter(Boolean).join(" ");
+
+/** Sửa mã vải hay mã màu trên form thì tên tự đặt theo mã cũng đổi theo; tên người nhập đã tự sửa thì giữ. */
+export const renameTwin = (
+  c: FabricColor,
+  was: { fabric: string; code: string },
+  now: { fabric: string; code: string },
+): FabricColor =>
+  c.twin && c.name === twinName(c.twin, was.fabric, was.code)
+    ? { ...c, name: twinName(c.twin, now.fabric, now.code) }
+    : c;
 
 /** Tên màu gọn: bỏ khoảng trắng thừa. */
 export const tidyColorName = (s: string) => s.trim().replace(/\s+/g, " ");
@@ -283,3 +311,79 @@ export function returnItemColorCode(d: Data, ret: Pick<Return, "slipId">, item: 
 /** Tên màu kèm mã đứng trước, dạng chữ thường: "05 Xanh đậu". */
 export const withColorCode = (code: string, color: string) =>
   [code, color.trim()].filter(Boolean).join(" ");
+
+/** Màu của một mã vải như xưởng gọi: mã màu đứng trước, tên theo sau, "05 Xanh đậu". */
+export const colorText = (d: Data, product: Product | undefined, color: string) =>
+  withColorCode(colorCodeOn(d, product, color), color);
+
+/** Màu của một dòng đơn đặt hàng, kèm mã. */
+export const orderLineColor = (d: Data, l: Pick<OrderLine, "product" | "color">) =>
+  colorText(d, findProduct(d, l.product), l.color);
+
+/** Một dòng đơn đặt hàng đầy đủ, màu kèm mã: "W101, 05 Xanh đậu, 3 cây". */
+export const orderLineFull = (d: Data, l: OrderLine) =>
+  orderLineText({ ...l, color: orderLineColor(d, l) });
+
+/** Màu của một dòng phiếu xuất, kèm mã. */
+export const slipLineColor = (d: Data, l: Pick<SlipLine, "productId" | "label" | "color">) =>
+  withColorCode(slipLineColorCode(d, l), l.color);
+
+/**
+ * Tra mã màu trên thẻ cho nhiều dòng đơn một lượt (ô tìm đơn): lập sẵn bảng tra mã vải nên không dò lại cả Bảng
+ * thông tin vải ở từng dòng. Rỗng nếu vải chưa ghi mã cho màu đó.
+ */
+export function orderCodeFinder(d: Data) {
+  const byName = new Map<string, Product>();
+  for (const p of d.products) {
+    byName.set(fold(`${p.code} ${p.fabric}`), p);
+    byName.set(fold(p.code), p);
+  }
+  return (l: Pick<OrderLine, "product" | "color">) => {
+    const color = fold(l.color.trim());
+    const p = byName.get(fold(l.product.trim()));
+    return p?.colors.find((c) => fold(c.name) === color)?.code?.trim() ?? "";
+  };
+}
+
+/** Vải đã ghi mã màu trên thẻ cho ít nhất một màu: khi đó gõ số là tìm theo mã của vải, không phải số #N chung. */
+const hasColorCodes = (p: Product | undefined) => !!p?.colors.some((c) => cleanColorCode(c.code));
+
+/** Đang gõ một mã màu của vải ("05", "5", "05#") chứ không phải tên màu. */
+export const isCodeQuery = (p: Product | undefined, query: string) =>
+  hasColorCodes(p) && /^\d+#?$/.test(query.trim());
+
+/**
+ * Tìm màu để đặt hay nhập một mã vải: màu trong bảng màu của vải đứng trước. Vải có mã màu thì gõ số chỉ ra màu
+ * mang mã đó của chính vải này ("5" và "05" là một), không ra màu #5 của Bảng màu chung hay của vải khác; muốn tìm
+ * theo số chung thì gõ kèm dấu #, ví dụ "#5". Vải chưa ghi mã màu nào thì tìm theo số chung như trước.
+ */
+export function searchFabricColors(
+  d: Data,
+  product: Product | undefined,
+  query: string,
+  skip: string[] = [],
+): PaletteColor[] {
+  const own = (product?.colors ?? []).flatMap((c) => {
+    const listed = findColor(d, c.name);
+    return listed ? [{ listed, code: cleanColorCode(c.code) }] : [];
+  });
+  const hidden = new Set(skip.map((n) => fold(n)));
+  const open = own.filter((c) => !hidden.has(fold(c.listed.name)));
+  const ownFirst = (found: PaletteColor[]) => {
+    const mine = open.map((c) => c.listed).filter((c) => found.includes(c));
+    return [...mine, ...found.filter((c) => !mine.includes(c))];
+  };
+  const q = query.trim();
+  if (!q || q.startsWith("#") || !hasColorCodes(product)) return ownFirst(searchColors(d, q, skip));
+
+  const key = colorCodeKey(q);
+  const exact = open.filter((c) => c.code && colorCodeKey(c.code) === key);
+  if (exact.length) return exact.map((c) => c.listed);
+  const near = open.filter((c) => c.code.startsWith(cleanColorCode(q))).map((c) => c.listed);
+  if (isCodeQuery(product, q))
+    return near.length
+      ? near
+      : open.filter((c) => c.listed.name.includes(q)).map((c) => c.listed);
+  const named = d.palette.filter((c) => !hidden.has(fold(c.name)) && fold(c.name).includes(fold(q)));
+  return ownFirst([...new Set([...near, ...named.sort((a, b) => a.code - b.code)])]);
+}

@@ -1,3 +1,4 @@
+import { colorText } from "./fabrics";
 import { addMonths, daysInMonth, today } from "./format";
 import {
   awaitingPayment,
@@ -149,7 +150,7 @@ export function lowStock(d: Data) {
     p.colors.map((c) => ({
       key: `${p.id}-${c.name}`,
       product: `${p.code} ${p.fabric}`,
-      color: c.name,
+      color: colorText(d, p, c.name),
       hex: c.hex,
       left: d.rolls.filter((r) => r.productId === p.id && r.color === c.name && canTake(r)).length,
     })),

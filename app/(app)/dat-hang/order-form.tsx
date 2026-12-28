@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { digits, money, today } from "@/lib/format";
 import {
+  canOrder,
   createOrder,
   findProduct,
   lastSale,
@@ -224,9 +225,9 @@ function OrderForm({
   const lines = useMemo(() => linesOf(form.groups), [form.groups]);
   const filled = { lines: lines.filter((l) => l.product || l.qty || l.price) };
   const total = orderTotal(filled);
-  // Gợi ý mã hàng: mã trong Bảng thông tin vải, rồi mã từng được đặt mà bảng chưa có.
+  // Chỉ đặt được mã có trong Bảng thông tin vải (`canOrder`), nên cũng chỉ gợi ý các mã đó.
   const options = useMemo<ProductOption[]>(() => {
-    const inStock = data.products.map((p): ProductOption => {
+    return data.products.map((p) => {
       const s = stockOf(data, p);
       return {
         code: p.code,
@@ -235,17 +236,6 @@ function OrderForm({
         note: s.rolls ? `kho còn ${s.rolls} cây` : "",
       };
     });
-    const known = new Set(inStock.map((o) => o.code.toLowerCase()));
-    const ordered = new Set<string>();
-    for (const o of data.orders)
-      for (const l of o.lines) {
-        const code = l.product.trim();
-        if (code && !known.has(code.toLowerCase())) ordered.add(code);
-      }
-    return [
-      ...inStock,
-      ...[...ordered].map((code) => ({ code, detail: "", note: "mã mới" })),
-    ];
   }, [data]);
   const customer = data.customers.find((c) => c.id === form.customerId);
   const owed = customer ? balanceOf(data, customer) : 0;
@@ -258,10 +248,18 @@ function OrderForm({
 
   const submit = () => {
     const party = form.newCustomer ?? (form.customerId !== null ? { id: form.customerId } : null);
-    const bare = form.groups.find((g) => g.product.trim() && g.colors.length === 0);
+    const bare = form.groups.find(
+      (g) => canOrder(data, g.product, order) && g.product.trim() && g.colors.length === 0,
+    );
+    const unknown = form.groups.find((g) => g.product.trim() && !canOrder(data, g.product, order));
     if (!party)
       return toast(
         "Chưa chọn khách hàng. Gõ tên hoặc số điện thoại để tìm, hoặc thêm khách mới.",
+        "error",
+      );
+    if (unknown)
+      return toast(
+        `Mã ${unknown.product.trim()} chưa có trong Bảng thông tin vải. Hãy chọn mã trong danh sách.`,
         "error",
       );
     if (bare)
@@ -287,7 +285,9 @@ function OrderForm({
     const saved = attempt((d) => (order ? updateOrder(d, order.id, input) : createOrder(d, input)));
     if (!saved) return;
     if (!order) rememberBranch(saved.branchId);
-    toast(order ? `Đã lưu ${saved.no}.` : `Đã lên đơn ${saved.no} cho ${saved.customer}.`);
+    toast(order
+        ? `Đã lưu ${saved.no}.${saved.no !== order.no ? " Các đơn tách đã gộp lại." : ""}`
+        : `Đã lên đơn ${saved.no} cho ${saved.customer}.`);
     close();
     if (!order) onSaved?.(saved);
   };

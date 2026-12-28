@@ -11,11 +11,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { orderLineColor } from "@/lib/fabrics";
 import { kg, money, sumKg } from "@/lib/format";
 import {
   orderTotal,
   parseQty,
+  baseNo,
+  isWaiting,
   qtyNum,
+  splitNos,
   splitOrder,
   splitParts,
   splitPlan,
@@ -88,14 +92,21 @@ function SplitForm({
   const plan = splitPlan(data, order);
   // Điền sẵn đúng phần hàng đã về đang giữ cho đơn.
   const [qty, setQty] = useState(() => plan.map((p) => (p.suggest > 0 ? qtyNum(p.suggest) : "")));
-  // null = theo hàng trong kho: phần tách đã về đủ thì đơn mới vào thẳng "Đã về chờ thanh toán".
-  const [arrivedPick, setArrivedPick] = useState<boolean | null>(null);
   const [deposit, setDeposit] = useState(0);
 
   const moves = order.lines.map((_, i) => parseQty(qty[i] ?? ""));
   const { parts, along, problem } = preview(data, order, moves);
   const untouched = moves.every((m) => m === 0);
-  const arrived = arrivedPick ?? parts?.arrived ?? false;
+  // Hàng của phần tách đã nhập kho đủ thì đơn mới sang "Đã về"; chưa thì vẫn phải qua Kiểm hàng về như mọi đơn.
+  const waiting = isWaiting(order);
+  const stage = waiting && parts?.arrived ? "arrived" : order.stage;
+  const [nos] = useState(() => {
+    try {
+      return splitNos(data, order);
+    } catch {
+      return null; // Hết chữ cái để đặt số: bấm Tách đơn sẽ báo lý do.
+    }
+  });
   const madeTotal = parts ? orderTotal({ lines: parts.made }) : null;
   const restTotal = parts ? orderTotal({ lines: parts.rest }) : null;
   // Chia tiền cọc theo tỷ lệ tiền hàng của hai đơn, khi cả hai đã tính được tiền.
@@ -113,17 +124,20 @@ function SplitForm({
         e.preventDefault();
         e.stopPropagation();
         if (problem) return toast(problem, "error");
-        const done = attempt((d) => splitOrder(d, order.id, { moves, arrived, deposit }));
+        const done = attempt((d) => splitOrder(d, order.id, { moves, deposit }));
         if (!done) return;
-        toast(`Đã tách ${done.made.no} từ ${order.no}.`);
+        toast(`Đã tách thành ${done.order.no} và ${done.made.no}.`);
         onDone(done.made.id);
       }}
     >
       <DialogHeader className="border-b p-4 pr-12 max-md:pt-2">
         <DialogTitle className="text-lg font-semibold">Tách đơn {order.no}</DialogTitle>
         <DialogDescription>
-          Phần hàng tách ra thành một đơn mới của {order.customer}, có phiếu, mã QR và bước thanh
-          toán riêng, để khách thanh toán phần này trước. Phần còn lại ở lại {order.no}.
+          {nos
+            ? `Phần tách ra là đơn ${nos.made}, phần còn lại là đơn ${nos.keep}. `
+            : "Phần tách ra thành một đơn mới. "}
+          Mỗi đơn có phiếu, mã QR và bước thanh toán riêng. Khi các đơn được chuyển về cùng một
+          trạng thái thì tự gộp lại thành {baseNo(order.no)}.
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
@@ -139,7 +153,7 @@ function SplitForm({
             {order.lines.map((l, i) => {
               const p = plan[i];
               const unit = UNIT_LABEL[l.unit];
-              const label = [l.product, l.color].filter(Boolean).join(", ") || `Dòng ${i + 1}`;
+              const label = [l.product, orderLineColor(data, l)].filter(Boolean).join(", ") || `Dòng ${i + 1}`;
               const move = Number.isNaN(moves[i]) ? 0 : moves[i];
               const left = Math.max(sumKg([l.qty, -move]), p.sent);
               const mine = along[i];
@@ -230,23 +244,6 @@ function SplitForm({
           </div>
         </fieldset>
 
-        {order.stage !== "arrived" && (
-          <label className="flex min-h-10 items-start gap-2.5">
-            <input
-              type="checkbox"
-              className="mt-1 size-4 shrink-0 accent-[var(--color-primary)]"
-              checked={arrived}
-              onChange={(e) => setArrivedPick(e.target.checked)}
-            />
-            <span>
-              Hàng của đơn mới đã về, đưa vào cột “{stageLabel("arrived")}”
-              <span className="block text-sm text-muted-foreground">
-                Bỏ tích thì đơn mới nằm cùng cột với đơn gốc ({stageLabel(order.stage)}).
-              </span>
-            </span>
-          </label>
-        )}
-
         {order.deposit > 0 && (
           <div className="flex flex-col gap-2">
             <Field
@@ -270,7 +267,7 @@ function SplitForm({
 
         {parts ? (
           <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 rounded-xl bg-muted/60 p-3">
-            <dt className="font-semibold">Đơn mới</dt>
+            <dt className="font-semibold">Đơn mới {nos?.made}</dt>
             <dd className="text-right font-semibold">{totalText(madeTotal)}</dd>
             <dt className="text-muted-foreground">Hàng</dt>
             <dd className="text-right">
@@ -278,14 +275,20 @@ function SplitForm({
               {parts.rolls.length > 0 && `, ${rollsText(parts.rolls)} đã về`}
             </dd>
             <dt className="text-muted-foreground">Nằm ở cột</dt>
-            <dd className="text-right">{stageLabel(arrived ? "arrived" : order.stage)}</dd>
+            <dd className="text-right">{stageLabel(stage)}</dd>
+            {waiting && !parts.arrived && (
+              <dd className="col-span-2 text-sm text-muted-foreground">
+                Hàng của phần này chưa nhập kho đủ. Khi hàng về, chuyển đơn mới sang “
+                {stageLabel("arrived")}” và kiểm hàng như đơn bình thường.
+              </dd>
+            )}
             {deposit > 0 && (
               <>
                 <dt className="text-muted-foreground">Tiền cọc chuyển sang</dt>
                 <dd className="text-right">{money(deposit)}</dd>
               </>
             )}
-            <dt className="mt-2 font-semibold">Còn lại ở {order.no}</dt>
+            <dt className="mt-2 font-semibold">Còn lại ở {nos?.keep ?? order.no}</dt>
             <dd className="mt-2 text-right font-semibold">{totalText(restTotal)}</dd>
             <dt className="text-muted-foreground">Hàng</dt>
             <dd className="text-right">{parts.rest.length} dòng</dd>

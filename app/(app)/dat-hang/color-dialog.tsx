@@ -14,7 +14,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { colorCode, findColor, GRAY, searchColors } from "@/lib/colors";
+import { findColor, GRAY, searchColors } from "@/lib/colors";
+import { colorCodeOn, isCodeQuery, searchFabricColors } from "@/lib/fabrics";
 import { fold, kg } from "@/lib/format";
 import { findProduct, lineStock, parseQty, qtyNum, UNIT_LABEL } from "@/lib/orders";
 import { useData } from "@/lib/store";
@@ -74,6 +75,8 @@ type Entry = {
   listed: PaletteColor | null;
   /** Thuộc bảng màu riêng của mã vải */
   own: boolean;
+  /** Mã trên thẻ màu của vải, vd. "05"; rỗng nếu chưa ghi */
+  code: string;
 };
 
 let editKey = 0;
@@ -104,14 +107,14 @@ function ColorForm({
     // Đơn cũ có màu ghi tay nay không còn trong danh sách: hiện trên cùng để bỏ đi.
     ...target.colors
       .filter((c) => !ownKeys.has(fold(c.name)) && !findColor(data, c.name))
-      .map((c) => ({ name: c.name, hex: GRAY, listed: null, own: false })),
+      .map((c) => ({ name: c.name, hex: GRAY, listed: null, own: false, code: "" })),
     ...own.map((c) => {
       const listed = findColor(data, c.name) ?? null;
-      return { name: c.name, hex: listed?.hex ?? c.hex, listed, own: true };
+      return { name: c.name, hex: listed?.hex ?? c.hex, listed, own: true, code: c.code?.trim() ?? "" };
     }),
     ...searchColors(data, "")
       .filter((c) => !ownKeys.has(fold(c.name)))
-      .map((c) => ({ name: c.name, hex: c.hex, listed: c, own: false })),
+      .map((c) => ({ name: c.name, hex: c.hex, listed: c, own: false, code: "" })),
   ].map((e, at) => ({ ...e, at, key: fold(e.name) }));
   const others = entries.filter((e) => !e.own && e.listed).length;
 
@@ -150,7 +153,7 @@ function ColorForm({
     });
 
   const typed = query.trim();
-  const found = typed ? new Set(searchColors(data, typed).map((c) => fold(c.name))) : null;
+  const found = typed ? new Set(searchFabricColors(data, product, typed).map((c) => fold(c.name))) : null;
   const shown = entries.filter((e) =>
     found
       ? found.has(e.key) || (!e.listed && e.key.includes(fold(typed)))
@@ -167,8 +170,10 @@ function ColorForm({
     },
   ].filter((g) => g.rows.length);
   const hidden = others - shown.filter((e) => !e.own && e.listed).length;
+  // Gõ một mã mà vải này không có: báo mã chưa khai báo, không gợi ý tạo một màu tên là con số.
+  const byCode = isCodeQuery(product, typed);
   const canCreate =
-    canEditColors && !!typed && !data.palette.some((c) => fold(c.name) === fold(typed));
+    !byCode && canEditColors && !!typed && !data.palette.some((c) => fold(c.name) === fold(typed));
 
   const chosen = entries.filter(isPicked);
   const sum = chosen.reduce((n, e) => n + parseQty(qtyOf(e)), 0);
@@ -257,8 +262,14 @@ function ColorForm({
           <span className="min-w-0">
             <span className="line-clamp-2 font-medium wrap-anywhere">
               {e.listed && (
-                <span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
-                  {colorCode(e.listed)}
+                <span
+                  className={cn(
+                    "mr-1.5 tabular-nums",
+                    // Mã trên thẻ là tên gọi chính của màu; số #N của bảng chung chỉ để tham khảo.
+                    e.code ? "font-bold text-primary" : "font-normal text-muted-foreground",
+                  )}
+                >
+                  {e.code || colorCodeOn(data, undefined, e.name)}
                 </span>
               )}
               {e.name || "Không ghi màu"}
@@ -349,8 +360,8 @@ function ColorForm({
           <div className="relative min-w-0 flex-1">
             <SearchIcon className="pointer-events-none absolute top-3 left-3 size-4 text-muted-foreground" />
             <TextInput
-              aria-label="Tìm màu theo tên hoặc mã màu"
-              placeholder="Tìm tên hoặc mã màu"
+              aria-label="Tìm màu theo mã hoặc tên màu"
+              placeholder="Tìm mã màu hoặc tên, ví dụ 05"
               enterKeyHint="search"
               className={cn("pl-9", query && "pr-10")}
               value={query}
@@ -415,7 +426,9 @@ function ColorForm({
 
           {shown.length === 0 && (
             <p className="rounded-xl border border-dashed px-4 py-6 text-center text-muted-foreground">
-              {typed
+              {typed && byCode
+                ? `${target.product} chưa có màu mã ${typed}. Thêm màu này cho vải ở Bảng thông tin vải, hoặc tìm theo tên.`
+                : typed
                 ? `Không có màu “${typed}” trong danh sách.${canCreate ? "" : " Nhờ quản lý thêm ở Bảng thông tin vải."}`
                 : review
                   ? "Chưa chọn màu nào. Bấm lại nút “Đã chọn” để xem cả danh sách."

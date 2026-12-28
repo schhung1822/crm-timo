@@ -30,11 +30,12 @@ import { orderLineColorCode } from "@/lib/fabrics";
 import { money, num, sameRuns } from "@/lib/format";
 import {
   orderLineTotal,
-  orderNoText,
   orderQr,
   orderTotal,
   qtyNum,
   SLIP_ROWS,
+  splitFamily,
+  splitNote,
   UNIT_LABEL,
 } from "@/lib/orders";
 import { orderBranchName } from "@/lib/places";
@@ -58,7 +59,12 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
   const customer = data.customers.find((c) => c.id === order.customerId);
   const total = orderTotal(order);
   const qr = orderQr(order);
-  const blanks = Math.max(0, SLIP_ROWS - order.lines.length);
+  // Hàng của cùng đơn ban đầu đang nằm ở đơn tách khác: vẫn in cho đủ, kèm ghi chú, không tính tiền ở phiếu này.
+  const elsewhere = splitFamily(data, order).flatMap((x) => {
+    const runs = sameRuns(x.lines.map((l) => l.product));
+    return x.lines.map((l, i) => ({ l, rows: runs[i], note: splitNote(x), key: `${x.id}-${i}` }));
+  });
+  const blanks = Math.max(0, SLIP_ROWS - order.lines.length - elsewhere.length);
   const branch = orderBranchName(data, order);
   // Một sản phẩm đặt nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
   const spans = sameRuns(order.lines.map((l) => l.product));
@@ -72,7 +78,7 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
     >
       <DocHeader
         title="PHIẾU ĐẶT HÀNG"
-        lines={[`Số ${orderNoText(data, order)}`, ...(branch ? [`Chi nhánh ${branch}`] : [])]}
+        lines={[`Số ${order.no}`, ...(branch ? [`Chi nhánh ${branch}`] : [])]}
       />
 
       <CustomerLines
@@ -118,6 +124,21 @@ export function OrderSlip({ order, className }: { order: Order; className?: stri
               </tr>
             );
           })}
+          {elsewhere.map(({ l, rows, note, key }) => (
+            <tr key={key} className="text-neutral-500">
+              <ProductCell rows={rows} name={l.product} note={note} />
+              <td className={cell}>
+                <SlipColor code={orderLineColorCode(data, l)} name={l.color} />
+              </td>
+              <td className={cn(cell, "text-right whitespace-nowrap")}>
+                {l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—"}
+              </td>
+              <td className={cn(cell, "text-right whitespace-nowrap")}>
+                {l.price > 0 ? `${num(l.price)} đ/${l.per}` : "—"}
+              </td>
+              <td className={cn(cell, "text-right")}>—</td>
+            </tr>
+          ))}
           {Array.from({ length: blanks }, (_, i) => (
             <tr key={`blank-${i}`} aria-hidden>
               {Array.from({ length: 5 }, (_, c) => (
@@ -224,12 +245,17 @@ export function SlipActions({ order, className }: { order: Order; className?: st
   const seller = useOrderStaff()(order);
   const customer = data.customers.find((c) => c.id === order.customerId);
   const key = JSON.stringify([
-    orderNoText(data, order),
+    order.no,
     order.customer,
     order.date,
     order.lines,
     // Mã màu in trên phiếu lấy từ Bảng thông tin vải: mã đổi thì vẽ lại ảnh.
     order.lines.map((l) => orderLineColorCode(data, l)),
+    // Phần hàng ở đơn tách khác cũng in trên phiếu.
+    splitFamily(data, order).map((x) => [
+      splitNote(x),
+      x.lines.map((l) => [l.product, l.color, l.qty, l.unit, l.price, l.per, orderLineColorCode(data, l)]),
+    ]),
     order.deposit,
     order.note,
     orderBranchName(data, order),

@@ -14,18 +14,19 @@ import {
   isWaiting,
   movedAt,
   nextStage,
-  orderLineText,
   orderReady,
-  splitSource,
+  orderSummary,
   STAGES,
 } from "@/lib/orders";
 import { orderBranchName } from "@/lib/places";
 import { COST_PENDING_LABEL, costPending } from "@/lib/profit";
+import { orderReturns, returnSize } from "@/lib/queries";
 import { useOrderStaff } from "@/lib/staff";
 import { useData } from "@/lib/store";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { SlipThumb } from "./order-slip";
+import { SplitLines } from "./split-lines";
 import { useCardDrag } from "./use-card-drag";
 
 const STEP = 20;
@@ -49,8 +50,11 @@ export function Board({
   /** Nhãn nhỏ trên thẻ: hàng của đơn đã nằm trong kho, hoặc kho có sẵn nên khỏi đặt. */
   const stockNote = (o: Order) => {
     const held = heldRolls(data, o.id).length;
-    if (held) return `Trong kho ${held} cây`;
-    if (awaitingPayment(data, o)) return "Đã xuất hàng";
+    const back = returnSize(orderReturns(data, o.id).flatMap((r) => r.items));
+    const tail = back && `khách trả ${back}`;
+    if (held) return [`Trong kho ${held} cây`, tail].filter(Boolean).join(", ");
+    if (awaitingPayment(data, o)) return ["Đã xuất hàng", tail].filter(Boolean).join(", ");
+    if (back) return `Khách trả ${back}`;
     return isWaiting(o) && orderReady(data, o) ? "Kho có sẵn" : undefined;
   };
   // Nhắc kế toán chốt giá nhập: chỉ người xem được Nhà cung cấp thấy.
@@ -193,10 +197,10 @@ function Card({
   onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 }) {
   const next = nextStage(o.stage);
-  const shown = o.lines.slice(0, 3);
+  const summary = orderSummary(o.lines);
   const data = useData();
   const branch = orderBranchName(data, o);
-  const source = splitSource(data, o);
+  const deposit = o.deposit > 0 ? `Cọc ${money(o.deposit)}` : "Không cọc";
   return (
     <article
       onPointerDown={onPointerDown}
@@ -216,27 +220,15 @@ function Card({
         className="block w-full text-left outline-none focus-visible:bg-muted md:cursor-[inherit]"
       >
         {/* Phiếu điện tử là ảnh đại diện của đơn. */}
-        {o.lines.length > 0 && <SlipThumb order={o} className="max-h-60 w-full border-b" />}
-        <span className="flex flex-col gap-2 px-3 pt-2.5 pb-2">
+        {o.lines.length > 0 && <SlipThumb order={o} className="max-h-28 w-full border-b md:max-h-60" />}
+        <span className="flex flex-col gap-1 px-3 pt-2 pb-2 md:gap-2 md:pt-2.5">
           <LabelChips ids={o.labels} />
           <span className="flex items-baseline justify-between gap-2">
             <span className="min-w-0 truncate text-base font-semibold">{o.customer}</span>
             <span className="shrink-0 text-muted-foreground">{date(o.date).slice(0, 5)}</span>
           </span>
-          {shown.length > 0 && (
-            <span>
-              {shown.map((l, i) => (
-                <span key={i} className="block truncate">
-                  {orderLineText(l)}
-                </span>
-              ))}
-              {o.lines.length > shown.length && (
-                <span className="block text-muted-foreground">
-                  và {o.lines.length - shown.length} dòng nữa
-                </span>
-              )}
-            </span>
-          )}
+          {summary && <span className="font-medium">{summary}</span>}
+          <SplitLines order={o} summary />
           {stock && (
             <span className="self-start rounded-md bg-gold/30 px-2 py-0.5 text-xs font-semibold text-navy">
               {stock}
@@ -247,12 +239,17 @@ function Card({
               {cost}
             </span>
           )}
-          {source && <span className="truncate text-muted-foreground">Tách từ {source.no}</span>}
-          {branch && <span className="truncate text-muted-foreground">Chi nhánh: {branch}</span>}
-          {staff && <span className="truncate text-muted-foreground">Phụ trách: {staff}</span>}
-          <span className="text-muted-foreground">
-            {o.deposit > 0 ? `Cọc ${money(o.deposit)}` : "Không cọc"}
+          {/* Điện thoại: gộp vào một dòng để thẻ thấp, thấy được nhiều đơn hơn. */}
+          <span className="text-muted-foreground md:hidden">
+            {[branch, staff, deposit].filter(Boolean).join(", ")}
           </span>
+          {branch && (
+            <span className="truncate text-muted-foreground max-md:hidden">Chi nhánh: {branch}</span>
+          )}
+          {staff && (
+            <span className="truncate text-muted-foreground max-md:hidden">Phụ trách: {staff}</span>
+          )}
+          <span className="text-muted-foreground max-md:hidden">{deposit}</span>
         </span>
       </button>
       {next && onMove && (

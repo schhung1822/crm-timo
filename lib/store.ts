@@ -9,7 +9,14 @@ import { readLegacy, retireLegacy, uploadLegacyMedia } from "./legacy";
 import { noteUnread } from "./notify";
 import { upgradeOrder } from "./orders";
 import { carryPlaces } from "./places";
-import { forbiddenChange, rollChanges, sectionInfo, sectionOfPath } from "./permissions";
+import {
+  forbiddenChange,
+  onlyMerged,
+  ORDER_LINKED,
+  rollChanges,
+  sectionInfo,
+  sectionOfPath,
+} from "./permissions";
 import { addSampleOrders, emptyData, sampleData, seedPalette } from "./sample";
 import { installAuthRedirects } from "./session";
 import { diff, emptySnapshot, snapshotOf, type Collection, type Snapshot } from "./sync";
@@ -90,6 +97,17 @@ export function upgrade(old: Data, places?: Pick<Data, "branches" | "warehouses"
     for (const l of s.lines) l.core ??= 0;
   }
   for (const i of d.imports) i.warehouseId ??= null;
+  // Phiếu trả ghi trước khi theo dõi từng món về kho nào: cây nguyên theo cờ chung của phiếu, ký lẻ không nhập kho.
+  for (const r of d.returns) {
+    r.reason ??= "";
+    r.warehouseId ??= null;
+    for (const i of r.items)
+      if (i.rollId === undefined)
+        i.rollId =
+          (r.restocked && i.roll !== null
+            ? d.slips.find((s) => s.id === r.slipId)?.lines[i.line]?.rolls[i.roll]?.rollId
+            : null) ?? null;
+  }
   for (const r of d.receipts) r.orderId ??= null;
   // Trước khi có đơn vị vận chuyển, cả danh sách đều là nhà cung cấp vải.
   for (const s of d.suppliers) s.kind ??= "fabric";
@@ -414,8 +432,22 @@ function checkPermission(before: Data, after: Data) {
   const section = sectionOfPath(location.pathname);
   if (section && sectionInfo(section).editable && user.permissions[section] !== "edit")
     throw new Error(`Bạn chỉ có quyền xem mục ${sectionInfo(section).label}.`);
+  // Đơn bị gộp vào đơn gốc trong lần này: phiếu gắn với nó dồn về đơn gốc, không tính là sửa các bảng đó.
+  const gone = new Set(change.tables.orders?.remove);
+  const merged = new Map(
+    before.orders.flatMap((o) =>
+      gone.has(o.id) && o.splitFrom !== null && !gone.has(o.splitFrom) ? [[o.id, o.splitFrom]] : [],
+    ),
+  );
+  const byMerge = (table: Collection) =>
+    merged.size > 0 &&
+    ORDER_LINKED.some(
+      (t) =>
+        t === table &&
+        onlyMerged(t, new Map(before[t].map((r) => [r.id, r])), change.tables[t]!, merged),
+    );
   const problem = forbiddenChange(user.role, user.permissions, {
-    tables: Object.keys(change.tables) as Collection[],
+    tables: (Object.keys(change.tables) as Collection[]).filter((t) => !byMerge(t)),
     settings: JSON.stringify(before.settings) !== JSON.stringify(after.settings),
     sample: before.sample !== after.sample,
     rolls: change.tables.rolls
@@ -423,6 +455,7 @@ function checkPermission(before: Data, after: Data) {
           new Map(before.rolls.map((r) => [r.id, r])),
           change.tables.rolls.upsert as Data["rolls"],
           change.tables.rolls.remove.length,
+          change.tables.returns?.upsert as Data["returns"] | undefined,
         )
       : [],
   });

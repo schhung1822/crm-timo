@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { buildSlip, createSlip, type SlipInput } from "@/lib/actions";
+import { colorText, slipLineColor } from "@/lib/fabrics";
 import { kg, kgNum, matches, money, sumKg, today } from "@/lib/format";
 import { createOrderSlip, heldRolls, orderWarehouse, slipDraftOf } from "@/lib/orders";
 import { inWarehouse, manyWarehouses, warehouseName, warehouseSpread } from "@/lib/places";
@@ -34,6 +35,8 @@ import {
   lineKg,
   lineNet,
   lineTotal,
+  returnedRolls,
+  returnTag,
   stockOf,
 } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
@@ -177,16 +180,18 @@ export function SlipView() {
   const save = () => {
     const made = attempt((d) =>
       orderId === null
-        ? { slip: createSlip(d, input()), done: false, awaiting: false }
+        ? { slip: createSlip(d, input()), done: false, awaiting: false, order: undefined }
         : createOrderSlip(d, orderId, input()),
     );
     if (!made) return;
     const { slip } = made;
+    // Đơn tách có thể vừa gộp lại, nên lấy số của đơn sau khi lưu.
+    const no = made.order?.no;
     toast(
       made.done
-        ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chuyển sang Hoàn thành.`
+        ? `Đã tạo phiếu ${slip.no}. Đơn ${no} chuyển sang Hoàn thành.`
         : made.awaiting
-          ? `Đã tạo phiếu ${slip.no}. Đơn ${order?.no} chờ khách thanh toán: khách trả tiền thì chuyển đơn sang Hoàn thành kèm ảnh xác minh thanh toán.`
+          ? `Đã tạo phiếu ${slip.no}. Đơn ${no} chờ khách thanh toán: khách trả tiền thì chuyển đơn sang Hoàn thành kèm ảnh xác minh thanh toán.`
           : `Đã tạo phiếu ${slip.no}.`,
     );
     setLines([]);
@@ -431,6 +436,7 @@ function LineCard({
   onChange: (next: Partial<StockLine> | Partial<DirectLine>) => void;
   onRemove: () => void;
 }) {
+  const data = useData();
   const gross = lineKg(slipLine);
   const net = lineNet(slipLine);
   return (
@@ -442,7 +448,7 @@ function LineCard({
               {line.type === "stock" ? slipLine.label : "Hàng giao thẳng"}
             </h2>
             <p className="text-muted-foreground">
-              {line.type === "stock" ? line.color : "Vẫn tính công nợ, không trừ tồn kho"}
+              {line.type === "stock" ? slipLineColor(data, slipLine) : "Vẫn tính công nợ, không trừ tồn kho"}
             </p>
           </div>
           <Button variant="ghost" size="icon-lg" aria-label="Bỏ dòng này" onClick={onRemove}>
@@ -595,6 +601,8 @@ function RollPicker({
   const inStock = everywhere.filter((r) => inWarehouse(data, r, warehouseId));
   const rolls = inStock.filter((r) => canTake(r, orderId));
   const held = inStock.length - rolls.length;
+  // Hàng khách trả vẫn xuất được, nhưng phải thấy để khỏi giao nhầm cây lỗi cho khách khác.
+  const returned = returnedRolls(data);
   const picked = rolls.filter((r) => line.picked.includes(r.id)).map((r) => r.id);
   const all = picked.length === rolls.length;
   // Kho khác còn màu này: nhắc để đổi kho xuất hoặc chuyển kho, thay vì tưởng đã hết hàng.
@@ -641,12 +649,19 @@ function RollPicker({
               onClick={() => onChange(on ? picked.filter((x) => x !== r.id) : [...picked, r.id])}
               className={cn(
                 "rounded-md border px-2.5 py-1.5 text-left outline-none transition-colors hover:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                returned.has(r.id) && "border-warning/40 bg-warning-soft",
                 on && "border-primary bg-primary text-primary-foreground",
               )}
             >
               <span className="block text-base font-semibold">{kgNum(r.kg)}</span>
               <span className={cn("block truncate text-xs", !on && "text-muted-foreground")}>
-                {r.orderId !== null ? "Giữ cho đơn" : r.lot ? `Mẻ ${r.lot}` : "kg"}
+                {r.orderId !== null
+                  ? "Giữ cho đơn"
+                  : returned.has(r.id)
+                    ? returnTag(returned.get(r.id)!)
+                    : r.lot
+                      ? `Mẻ ${r.lot}`
+                      : "kg"}
               </span>
             </button>
           );
@@ -684,14 +699,20 @@ function StockPicker({
     .flatMap((p) =>
       stockOf(data, p, warehouseId).colors.map((c) => {
         const rolls = c.rolls.filter((r) => canTake(r, orderId));
-        return { ...c, rolls, kg: sumKg(rolls.map((r) => r.kg)), product: p };
+        return {
+          ...c,
+          rolls,
+          kg: sumKg(rolls.map((r) => r.kg)),
+          product: p,
+          text: colorText(data, p, c.name),
+        };
       }),
     )
     .filter(
       (o) =>
         o.rolls.length > 0 &&
         !taken.includes(`${o.product.id}|${o.name}`) &&
-        matches(query, o.product.code, o.product.fabric, o.name),
+        matches(query, o.product.code, o.product.fabric, o.text),
     );
 
   return (
@@ -727,7 +748,7 @@ function StockPicker({
               >
                 <Swatch hex={o.hex} className="size-8 rounded-md" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{o.name}</span>
+                  <span className="block truncate font-medium">{o.text}</span>
                   <span className="block truncate text-muted-foreground">
                     {o.product.code} {o.product.fabric}
                   </span>

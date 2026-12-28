@@ -1,6 +1,16 @@
-import { kg as kgText, sumKg, today } from "./format";
-import { inWarehouse } from "./places";
-import type { Customer, Data, Product, Receipt, Return, Roll, Slip, SlipLine } from "./types";
+import { fold, kg as kgText, sumKg, today } from "./format";
+import { inWarehouse, warehouseName } from "./places";
+import type {
+  Customer,
+  Data,
+  Product,
+  Receipt,
+  Return,
+  ReturnItem,
+  Roll,
+  Slip,
+  SlipLine,
+} from "./types";
 
 export type Level = "ok" | "low" | "out";
 
@@ -87,11 +97,113 @@ const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(", ");
 const slipDetail = (s: Slip) =>
   join(`${s.lines.length} mặt hàng`, `${slipRolls(s)} cây`, kgText(slipNet(s)));
 
+/** Lý do trả hàng để chọn; chọn lý do cuối thì phải ghi rõ ở ghi chú. */
+export const RETURN_REASONS = ["Lỗi vải", "Sai màu, sai mã", "Giao dư", "Khách đổi ý", "Khác"];
+export const OTHER_REASON = RETURN_REASONS[RETURN_REASONS.length - 1];
+
+/** Lý do viết giữa câu: "lỗi vải". Rỗng khi chưa ghi hoặc chọn "Khác", lúc đó xem ghi chú. */
+export const reasonText = (r: Pick<Return, "reason">) =>
+  r.reason && r.reason !== OTHER_REASON ? r.reason.toLowerCase() : "";
+
+/**
+ * Món hàng trả này đã về lại tồn kho hay chưa. Cơ sở dữ liệu chưa chạy migration 0023 thì không có `rollId`, khi đó
+ * cây nguyên theo cờ chung của phiếu (hồi đó ký lẻ không nhập kho).
+ */
+export const itemRestocked = (r: Pick<Return, "restocked">, i: ReturnItem) =>
+  i.rollId === undefined ? r.restocked && i.roll !== null : i.rollId !== null;
+
+/** "2 cây, cắt lẻ 2,5 kg": số hàng trong một hay nhiều phiếu trả. */
+export function returnSize(items: ReturnItem[]) {
+  const whole = items.filter((i) => i.roll !== null).length;
+  const cut = sumKg(items.filter((i) => i.roll === null).map((i) => i.kg));
+  return join(whole > 0 && `${whole} cây`, cut > 0 && `cắt lẻ ${kgText(cut)}`);
+}
+
 function returnDetail(r: Return) {
-  const weight = kgText(sumKg(r.items.map((i) => i.kg)));
-  if (!r.items.length) return join("Giảm tiền", r.note);
-  if (r.items[0].roll === null) return join(`Cắt lỗi ${weight}`, r.note);
-  return join(`${r.items.length} cây`, weight, r.restocked && "đã nhập lại kho", r.note);
+  if (!r.items.length) return join("Giảm tiền", reasonText(r), r.note);
+  return join(
+    returnSize(r.items),
+    r.items.some((i) => i.roll !== null) && kgText(sumKg(r.items.map((i) => i.kg))),
+    r.restocked && "đã nhập lại kho",
+    reasonText(r),
+    r.note,
+  );
+}
+
+export type ReturnRow = {
+  /** Một món trong dòng, để tra mã màu */
+  item: ReturnItem;
+  /** Số ký tính tiền của từng cây trả nguyên */
+  rolls: number[];
+  /** Số ký cắt trả lẻ */
+  cut: number;
+  kg: number;
+  total: number;
+};
+
+/** Hàng trong một phiếu trả gộp theo dòng của phiếu xuất gốc, làm tròn tiền theo dòng như lúc tính `amount`. */
+export function returnRows(r: Pick<Return, "items">): ReturnRow[] {
+  return [...new Set(r.items.map((i) => i.line))].map((line) => {
+    const items = r.items.filter((i) => i.line === line);
+    const kg = sumKg(items.map((i) => i.kg));
+    return {
+      item: items[0],
+      rolls: items.filter((i) => i.roll !== null).map((i) => i.kg),
+      cut: sumKg(items.filter((i) => i.roll === null).map((i) => i.kg)),
+      kg,
+      total: Math.round(kg * items[0].price),
+    };
+  });
+}
+
+/** Trả từ phiếu nào, vì sao và hàng đã về kho nào, in trên phiếu trả hàng. */
+export function returnNote(d: Data, r: Return) {
+  if (r.slipId === null) return reasonText(r) ? `Lý do: ${reasonText(r)}.` : "";
+  const out = r.items.filter((i) => !itemRestocked(r, i));
+  const place = (r.warehouseId != null && warehouseName(d, r.warehouseId)) || "kho";
+  return [
+    `Trả từ phiếu ${d.slips.find((s) => s.id === r.slipId)?.no ?? ""}.`,
+    reasonText(r) && `Lý do: ${reasonText(r)}.`,
+    !out.length
+      ? `Hàng đã nhập lại ${place}.`
+      : out.length === r.items.length
+        ? "Hàng không nhập lại kho."
+        : `Hàng đã nhập lại ${place}, trừ ${[...new Set(out.map((i) => i.label))].join(", ")}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Các phiếu trả hàng từ những phiếu xuất của một đơn. */
+export function orderReturns(d: Data, orderId: number) {
+  const slips = new Set(d.slips.filter((s) => s.orderId === orderId).map((s) => s.id));
+  return slips.size ? d.returns.filter((r) => r.slipId !== null && slips.has(r.slipId)) : [];
+}
+
+/** Cây đang trong kho là hàng khách trả, theo mã cây; cây trả nhiều lần thì lấy lần sau cùng. */
+export function returnedRolls(d: Data) {
+  const map = new Map<number, Return>();
+  for (const r of d.returns) for (const i of r.items) if (i.rollId != null) map.set(i.rollId, r);
+  return map;
+}
+
+/** Nhãn ngắn trên ô cây trong kho: "Trả, lỗi vải". */
+export const returnTag = (r: Return) => join("Trả", reasonText(r));
+
+/**
+ * Mã vải và màu trong kho nhận được một dòng hàng trả, hoặc null. Hàng giao thẳng không có cây trong kho: chỉ nhập
+ * được khi tên hàng và màu trùng với một mã trong Bảng thông tin vải.
+ */
+export function returnTarget(d: Data, line: Pick<SlipLine, "productId" | "label" | "color">) {
+  const label = fold(line.label.trim());
+  const product =
+    line.productId !== null
+      ? d.products.find((p) => p.id === line.productId)
+      : d.products.find(
+          (p) => fold(p.code) === label || fold(`${p.code} ${p.fabric}`.trim()) === label,
+        );
+  const color = product?.colors.find((c) => fold(c.name) === fold(line.color.trim()));
+  return product && color ? { product, color: color.name } : null;
 }
 
 /** Sổ nợ của một khách, cũ nhất trước, kèm số dư sau từng giao dịch. */

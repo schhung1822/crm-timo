@@ -187,7 +187,9 @@ export function warehouseUse(d: Data, id: number) {
       mine.length -
       stock +
       d.imports.filter((i) => warehouseIdOf(d, i.warehouseId) === id).length +
-      d.slips.filter((s) => warehouseIdOf(d, s.warehouseId) === id).length,
+      d.slips.filter((s) => warehouseIdOf(d, s.warehouseId) === id).length +
+      // Phiếu trả không ghi kho là không nhập kho, nên không tính cho kho mặc định.
+      d.returns.filter((r) => r.warehouseId === id).length,
   };
 }
 
@@ -201,7 +203,7 @@ export function deleteWarehouse(d: Data, id: number) {
   );
   need(
     !history,
-    `${warehouse.name} đã có phiếu nhập, phiếu xuất nên không xoá được, để các phiếu cũ vẫn ghi đúng kho. Có thể đổi tên kho.`,
+    `${warehouse.name} đã có phiếu nhập, xuất hoặc trả hàng nên không xoá được, để các phiếu cũ vẫn ghi đúng kho. Có thể đổi tên kho.`,
   );
   d.warehouses = d.warehouses.filter((w) => w.id !== id);
   return warehouse;

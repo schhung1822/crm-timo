@@ -17,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { importRolls } from "@/lib/actions";
 import { date, kg, sumKg, today } from "@/lib/format";
 import { findColor } from "@/lib/colors";
+import { colorCodeOn } from "@/lib/fabrics";
 import { manyWarehouses, warehouseName } from "@/lib/places";
 import { attempt, useData } from "@/lib/store";
 import { toast } from "@/lib/toast";
@@ -75,6 +76,8 @@ export function ImportView() {
     const p = data.products.find((x) => x.id === id);
     return p && fabricLabel(p);
   };
+  /** Mã vải đang nhập, để màu hiện và tìm theo mã trên thẻ của vải đó. */
+  const product = mode === "old" ? data.products.find((p) => p.id === productId) : undefined;
   const kgs = lines.flatMap((l) => l.weights.kgs);
 
   const patch = (key: number, next: Partial<Line>) =>
@@ -189,7 +192,7 @@ export function ImportView() {
                           const chosen = findColor(data, l.color);
                           return chosen ? (
                             <div className="flex h-10 items-center justify-between gap-2 rounded-lg border bg-card px-2.5">
-                              <ColorLabel color={chosen} />
+                              <ColorLabel color={chosen} code={colorCodeOn(data, product, chosen.name)} />
                               <button
                                 type="button"
                                 className="shrink-0 text-sm font-medium text-primary"
@@ -201,6 +204,7 @@ export function ImportView() {
                           ) : (
                             <ColorPicker
                               id={id}
+                              product={product}
                               skip={lines.map((x) => x.color)}
                               onPick={(c) => patch(l.key, { color: c.name, hex: c.hex })}
                               onCreate={

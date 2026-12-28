@@ -1,8 +1,9 @@
-import { findColor, GRAY } from "./colors";
+import { colorGap, findColor, GRAY } from "./colors";
 import {
   cleanColorCode,
   colorCodeKey,
   tidyColorName,
+  twinName,
   type FabricColor,
   type FabricInput,
 } from "./fabrics";
@@ -20,6 +21,11 @@ export const MAX_SCAN_IMAGES = 4;
 /** Dung lượng tối đa của một ảnh gửi đi (ảnh đã được trình duyệt thu nhỏ trước). */
 export const MAX_SCAN_IMAGE_BYTES = 1024 * 1024;
 const MAX_SCAN_COLORS = 150;
+/**
+ * Màu trên ảnh lệch quá mức này (`colorGap`) so với màu cùng tên đang có thì coi là hai màu khác nhau. Để rộng tay vì
+ * ảnh chụp dưới đèn hay sai màu đôi chút: thà dùng chung hai màu gần giống còn hơn đẻ thêm màu sau mỗi lần chụp.
+ */
+const SAME_COLOR_GAP = 18;
 
 export type ScanColor = {
   /** Mã màu in trên thẻ, đã bỏ dấu #, vd. "05"; rỗng nếu thẻ không ghi mã */
@@ -170,6 +176,8 @@ export type ScanReport = {
   added: number;
   /** Trong đó, số màu chưa có trong danh sách màu dùng chung (sẽ được thêm khi lưu vải) */
   fresh: number;
+  /** Trong đó, số màu trùng tên với một màu khác nên được đặt tên riêng kèm mã ("Xanh ngọc W102-05") */
+  split: number;
   /** Số màu đã có trong bảng màu của vải vừa được ghi thêm mã */
   coded: number;
   /** Màu trên ảnh đã có sẵn trong bảng màu của vải (trùng mã hoặc trùng màu) nên không thêm lần nữa */
@@ -216,6 +224,7 @@ export function joinReports(a: ScanReport, b: ScanReport): ScanReport {
     conflicts: [...a.conflicts.filter((c) => !again.has(c.field)), ...b.conflicts],
     added: a.added + b.added,
     fresh: a.fresh + b.fresh,
+    split: a.split + b.split,
     coded: a.coded + b.coded,
     skipped: [...a.skipped, ...b.skipped.filter((s) => !had.has(key(s)))],
     original,
@@ -228,8 +237,10 @@ const TEXT_FIELDS = ["fabric", "width", "weight", "composition"] as const;
  * Gộp kết quả AI đọc vào form đang nhập mà không ghi đè thứ người dùng đã có:
  * - Ô đang trống thì điền. Ô đang có giá trị khác thì giữ nguyên và ghi vào `conflicts`.
  * - Màu trùng mã với một màu đã có trong bảng màu của vải thì bỏ qua (đọc lại cùng một thẻ không thêm trùng).
- * - Màu cùng tên với màu đã có: màu cũ chưa có mã thì ghi thêm mã, còn lại bỏ qua. Riêng hai mã khác nhau mà
- *   cùng tên thì vẫn thêm thành một dòng, để người nhập thấy dòng báo trùng và đổi tên cho phân biệt.
+ * - Màu cùng tên với màu đã có của vải này: màu cũ chưa có mã thì ghi thêm mã, còn lại bỏ qua.
+ * - Mã màu mới là thứ phân biệt màu, tên chỉ để gợi nhớ. Nên hai mã khác nhau của vải mà AI đặt cùng tên, hoặc tên
+ *   đã là của một màu trông khác hẳn trong danh sách màu dùng chung (của vải khác), thì thành màu riêng có tên kèm
+ *   mã: "Xanh ngọc W102-05". `twin` giữ tên gốc để người nhập đổi về màu có sẵn nếu thật ra là một.
  * - Màu còn lại thêm thành dòng sửa được tên; tên chưa có trong danh sách màu dùng chung là màu mới.
  */
 export function mergeScan(
@@ -244,6 +255,7 @@ export function mergeScan(
     conflicts: [],
     added: 0,
     fresh: 0,
+    split: 0,
     coded: 0,
     skipped: [],
     original: scan.original,
@@ -299,8 +311,8 @@ export function mergeScan(
   for (const s of scan.colors) {
     const code = cleanColorCode(s.code);
     const key = colorCodeKey(code);
-    const listed = findColor(d, s.name);
-    const name = listed?.name ?? tidyColorName(s.name);
+    let listed = findColor(d, s.name);
+    let name = listed?.name ?? tidyColorName(s.name);
     if (key && next.colors.some((c) => colorCodeKey(c.code) === key)) {
       report.skipped.push({ code, name });
       continue;
@@ -313,7 +325,20 @@ export function mergeScan(
       } else report.skipped.push({ code, name });
       continue;
     }
-    next.colors.push({ name, code, hex: s.hex, original: s.original });
+    const known = (hex: string) => hex !== GRAY;
+    const differs =
+      !!listed && known(listed.hex) && known(s.hex) && colorGap(listed.hex, s.hex) > SAME_COLOR_GAP;
+    let twin: string | undefined;
+    if (same || differs) {
+      const own = twinName(name, next.code, code);
+      if (own !== name) {
+        twin = name;
+        name = own;
+        listed = findColor(d, own);
+        report.split++;
+      }
+    }
+    next.colors.push({ name, code, hex: s.hex, original: s.original, twin });
     report.added++;
     if (!listed) report.fresh++;
   }

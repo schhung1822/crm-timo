@@ -8,16 +8,17 @@ import { Empty, Pager } from "@/components/app/bits";
 import { StageDot, StagePicker } from "@/components/app/stage";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, money } from "@/lib/format";
-import { orderLineText, orderNoText, orderTotal, STAGES } from "@/lib/orders";
+import { orderSummary, orderTotal, STAGES } from "@/lib/orders";
 import { orderBranchName } from "@/lib/places";
 import { useData } from "@/lib/store";
 import type { Order, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { SlipThumb } from "./order-slip";
+import { SplitLines } from "./split-lines";
 
 const PAGE = 20;
 const columns =
-  "grid items-center gap-x-5 px-4 lg:grid-cols-[4rem_minmax(0,1.2fr)_6rem_minmax(0,1.6fr)_8rem_8rem_13rem]";
+  "grid items-center gap-x-3 px-3 lg:gap-x-5 lg:px-4 lg:grid-cols-[4rem_minmax(0,1.2fr)_6rem_minmax(0,1.6fr)_8rem_8rem_13rem]";
 
 export function OrderTable({
   orders,
@@ -89,7 +90,7 @@ export function OrderTable({
                 key={o.id}
                 className={cn(
                   columns,
-                  "relative grid-cols-[4rem_minmax(0,1fr)_auto] gap-y-3 py-3 text-sm hover:bg-muted/60",
+                  "relative grid-cols-[4rem_minmax(0,1fr)_auto] gap-y-2 py-2.5 text-sm lg:gap-y-3 lg:py-3 hover:bg-muted/60",
                 )}
               >
                 {o.lines.length > 0 ? (
@@ -106,7 +107,7 @@ export function OrderTable({
                     {o.customer}
                   </button>
                   <span className="text-muted-foreground">
-                    {orderNoText(data, o)}
+                    {o.no}
                     <span className="lg:hidden">, {date(o.date).slice(0, 5)}</span>
                     {orderBranchName(data, o) && <>, {orderBranchName(data, o)}</>}
                     {staffOf(o) && <>, {staffOf(o)}</>}
@@ -115,14 +116,10 @@ export function OrderTable({
                 </span>
                 <span className="hidden lg:block">{date(o.date)}</span>
                 <span className="min-w-0 max-lg:order-1 max-lg:col-span-3">
-                  {o.lines.map((l, i) => (
-                    <span key={i} className="block truncate">
-                      {orderLineText(l)}
-                    </span>
-                  ))}
-                  {o.lines.length === 0 && (
+                  {orderSummary(o.lines) || (
                     <span className="text-muted-foreground">Chưa nhập hàng</span>
                   )}
+                  <SplitLines order={o} summary className="mt-1" />
                 </span>
                 <span className="hidden text-right lg:block">
                   {o.deposit > 0 ? money(o.deposit) : "Không cọc"}

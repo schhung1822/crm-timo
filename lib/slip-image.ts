@@ -6,16 +6,16 @@ import {
   orderLineColorCode,
   returnItemColorCode,
   slipLineColorCode,
-  withColorCode,
 } from "./fabrics";
 import { date, kgNum, longDate, money, num, sameRuns, today } from "./format";
 import {
   orderLineTotal,
-  orderNoText,
   orderQr,
   orderTotal,
   qtyNum,
   SLIP_ROWS,
+  splitFamily,
+  splitNote,
   UNIT_LABEL,
 } from "./orders";
 import { orderBranchName, slipWarehouseName } from "./places";
@@ -30,6 +30,8 @@ import {
   lineTotal,
   lotsOf,
   METHOD_LABEL,
+  returnNote,
+  returnRows,
   slipNet,
   slipRolls,
 } from "./queries";
@@ -270,7 +272,7 @@ function redTable(
     rows: Cell[][];
     /**
      * Gộp ô ở cột đầu (tên sản phẩm), lấy từ `sameRuns`: số dòng mà ô đầu của dòng này chiếm, 0 là dòng đã
-     * nằm trong ô gộp phía trên nên ô đầu của nó bị bỏ qua. Ô gộp chỉ viết `text`, nằm giữa ô theo chiều dọc.
+     * nằm trong ô gộp phía trên nên ô đầu của nó bị bỏ qua. Ô gộp viết `text` rồi `sub`, nằm giữa ô theo chiều dọc.
      */
     merge?: number[];
     blanks?: number;
@@ -333,7 +335,9 @@ function redTable(
     const name = typeof first === "string" ? { text: first } : first;
     const { align, x, w } = place(0);
     const style = { size: name.size ?? 14, color: name.color ?? INK, bold: name.bold, align };
-    const need = p.heightOf(name.text, w, style);
+    const title = p.heightOf(name.text, w, style);
+    const small = { size: 11, color: MUTED, align };
+    const need = title + (name.sub ? p.heightOf(name.sub, w, small) : 0);
     const start = y;
     for (let k = 1; k <= count; k++) {
       const last = k === count;
@@ -342,7 +346,9 @@ function redTable(
     }
     // Canh theo phần chữ, không tính khoảng giãn dòng dưới dòng chữ cuối.
     const ink = need - style.size * 0.45;
-    p.wrap(name.text, x, start + (y - start - ink) / 2 - 1, w, style);
+    const at = start + (y - start - ink) / 2 - 1;
+    p.wrap(name.text, x, at, w, style);
+    if (name.sub) p.wrap(name.sub, x, at + title, w, small);
   }
   for (let i = o.rows.length; i < (o.blanks ?? 0); i++) {
     y += 26;
@@ -429,7 +435,7 @@ export async function documentImage(
     "lines" in record
       ? record.lines.reduce((n, l) => n + 56 + Math.ceil(l.rolls.length / 5) * 16, 0)
       : "items" in record
-        ? record.items.length * 50
+        ? record.items.length * 60
         : 0;
   const p = painter(1300 + body);
   const from = "lines" in record ? slipWarehouseName(data, record) : "";
@@ -481,20 +487,32 @@ export async function documentImage(
     });
   }
 
-  if ("items" in record) {
+  if ("items" in record && record.items.length) {
+    const back = returnRows(record);
     y = redTable(p, y, {
-      cols: [PAD, 380, 480, right],
-      heads: ["Hàng trả lại", "Số ký", "Đơn giá"],
-      align: ["left", "right", "right"],
-      rows: record.items.map((i): Cell[] => [
-        [i.label, withColorCode(returnItemColorCode(data, record, i), i.color)].filter(Boolean).join(", ") +
-          (i.roll === null ? " (cắt ký lẻ)" : ""),
-        kgNum(i.kg),
-        num(i.price),
+      cols: [PAD, 128, 262, 308, 388, 488, right],
+      heads: ["Hàng trả lại", "Mầu sắc", "Cây", "Số ký", "Đơn giá", "Thành tiền"],
+      align: ["left", "left", "right", "right", "right", "right"],
+      rows: back.map((r): Cell[] => [
+        { text: r.item.label, bold: true },
+        {
+          lead: r.item.color ? returnItemColorCode(data, record, r.item) : "",
+          text: r.item.color || "—",
+          sub: [r.rolls.map((n) => kgNum(n)).join(" · "), r.cut > 0 && `cắt lẻ ${kgNum(r.cut)}`]
+            .filter(Boolean)
+            .join(", "),
+        },
+        r.rolls.length ? String(r.rolls.length) : "—",
+        kgNum(r.kg),
+        `${num(r.item.price)} đ/kg`,
+        money(r.total),
       ]),
+      merge: sameRuns(back.map((r) => r.item.label)),
       blanks: DOC_BLANKS,
     });
   }
+  if ("items" in record && returnNote(data, record))
+    y += p.wrap(returnNote(data, record), PAD, y, FULL, { size: 14 }) + 4;
 
   if ("method" in record) y += p.wrap(`Hình thức: ${METHOD_LABEL[record.method]}`, PAD, y, FULL) + 4;
   if ("note" in record && record.note) y += p.wrap(`Ghi chú: ${record.note}`, PAD, y, FULL, { size: 14 }) + 8;
@@ -570,11 +588,14 @@ export async function orderSlipImage(data: Data, order: Order, seller: string | 
     note: "",
     opening: 0,
   };
-  const p = painter(1000 + order.lines.length * 90);
+  // Hàng của cùng đơn ban đầu đang nằm ở đơn tách khác: vẫn in cho đủ, kèm ghi chú, không tính tiền ở phiếu này.
+  const family = splitFamily(data, order);
+  const elsewhere = family.flatMap((x) => x.lines.map((l) => ({ l, note: splitNote(x) })));
+  const p = painter(1000 + order.lines.length * 90 + elsewhere.length * 120);
   // Ngày in ở dòng khách hàng như phiếu giấy, đầu phiếu chỉ còn số phiếu.
   const branch = orderBranchName(data, order);
   let y = await heading(p, data, "PHIẾU ĐẶT HÀNG", [
-    `Số ${orderNoText(data, order)}`,
+    `Số ${order.no}`,
     ...(branch ? [`Chi nhánh ${branch}`] : []),
   ]);
   y = customerRow(p, customer, order.date, y);
@@ -590,18 +611,27 @@ export async function orderSlipImage(data: Data, order: Order, seller: string | 
     cols: [PAD, 166, 298, 394, 498, right],
     heads: ["Sản phẩm", "Mầu sắc", "Số lượng", "Đơn giá", "Thành tiền"],
     align: ["left", "left", "right", "right", "right"],
-    rows: order.lines.map((l): Cell[] => {
-      const amount = orderLineTotal(l);
-      return [
-        { text: l.product, bold: true },
-        { lead: l.color ? orderLineColorCode(data, l) : "", text: l.color || "—" },
-        l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—",
-        { text: l.price > 0 ? `${num(l.price)} đ/${l.per}` : "—", size: 13 },
-        amount === null ? "—" : money(amount),
-      ];
-    }),
+    rows: [
+      ...order.lines.map((l): Cell[] => {
+        const amount = orderLineTotal(l);
+        return [
+          { text: l.product, bold: true },
+          { lead: l.color ? orderLineColorCode(data, l) : "", text: l.color || "—" },
+          l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—",
+          { text: l.price > 0 ? `${num(l.price)} đ/${l.per}` : "—", size: 13 },
+          amount === null ? "—" : money(amount),
+        ];
+      }),
+      ...elsewhere.map(({ l, note }): Cell[] => [
+        { text: l.product, sub: note, bold: true, color: MUTED },
+        { lead: l.color ? orderLineColorCode(data, l) : "", text: l.color || "—", color: MUTED },
+        { text: l.qty > 0 ? `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}` : "—", color: MUTED },
+        { text: l.price > 0 ? `${num(l.price)} đ/${l.per}` : "—", size: 13, color: MUTED },
+        { text: "—", color: MUTED },
+      ]),
+    ],
     // Một sản phẩm đặt nhiều màu: các dòng liền nhau gộp chung một ô tên sản phẩm.
-    merge: sameRuns(order.lines.map((l) => l.product)),
+    merge: [order, ...family].flatMap((x) => sameRuns(x.lines.map((l) => l.product))),
     blanks: SLIP_ROWS,
     foot,
   });

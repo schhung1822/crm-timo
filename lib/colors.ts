@@ -45,6 +45,24 @@ const normalizeHex = (hex: string) => {
   return short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : null;
 };
 
+/** Độ lệch giữa hai màu theo mắt nhìn (ΔE trong không gian Lab): dưới 10 gần như một màu, trên 20 là khác hẳn. */
+export function colorGap(a: string, b: string) {
+  const lab = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    const [x, y, z] = [
+      (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505,
+      0.2126 * r + 0.7152 * g + 0.0722 * b,
+      (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089,
+    ].map((v) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116));
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
 /** Một màu được dùng ở đâu, để báo trước khi xoá và hiện ở tab Bảng màu của Bảng thông tin vải. */
 export function colorUsage(d: Data, name: string) {
   const same = (c: string) => fold(c) === fold(name.trim());
@@ -119,49 +137,6 @@ export function saveColor(d: Data, id: number | null, input: ColorInput) {
     for (const r of d.returns) for (const i of r.items) if (same(i.color)) i.color = name;
   }
   return color;
-}
-
-/**
- * Gộp màu `from` vào màu `into`: mọi cây, đơn, phiếu đang mang tên `from` đổi sang tên `into`,
- * rồi bỏ `from` khỏi danh sách. Mã hàng có cả hai màu thì chỉ còn một.
- */
-export function mergeColors(d: Data, fromId: number, intoId: number) {
-  need(fromId !== intoId, "Hãy chọn hai màu khác nhau để gộp.");
-  const from = d.palette.find((c) => c.id === fromId);
-  const into = d.palette.find((c) => c.id === intoId);
-  need(from && into, "Không tìm thấy màu này, có thể vừa bị xoá.");
-  const usage = colorUsage(d, from.name);
-  const same = (c: string) => fold(c) === fold(from.name);
-  for (const p of d.products) {
-    const has = p.colors.some((c) => fold(c.name) === fold(into.name));
-    p.colors = p.colors.flatMap((c) => {
-      if (!same(c.name)) return [c];
-      return has ? [] : [{ ...c, name: into.name, hex: into.hex }];
-    });
-  }
-  for (const r of d.rolls) if (same(r.color)) r.color = into.name;
-  for (const o of d.orders) for (const l of o.lines) if (same(l.color)) l.color = into.name;
-  for (const s of d.slips) for (const l of s.lines) if (same(l.color)) l.color = into.name;
-  for (const r of d.returns) for (const i of r.items) if (same(i.color)) i.color = into.name;
-  d.palette = d.palette.filter((c) => c.id !== fromId);
-  return { from, into, usage };
-}
-
-/** Các cặp màu cùng họ tên (vd. Trắng sữa, Trắng tuyết) và màu hiển thị gần nhau, để gợi ý gộp. */
-export function similarColors(d: Data) {
-  const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const gap = (a: string, b: string) => {
-    const [x, y] = [rgb(a), rgb(b)];
-    return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
-  };
-  const first = (name: string) => fold(name).split(/\s+/)[0];
-  const pairs: { a: PaletteColor; b: PaletteColor }[] = [];
-  const list = [...d.palette].sort((x, y) => x.code - y.code);
-  for (let i = 0; i < list.length; i++)
-    for (let j = i + 1; j < list.length; j++)
-      if (first(list[i].name) === first(list[j].name) && gap(list[i].hex, list[j].hex) < 80)
-        pairs.push({ a: list[i], b: list[j] });
-  return pairs;
 }
 
 export function deleteColor(d: Data, id: number) {

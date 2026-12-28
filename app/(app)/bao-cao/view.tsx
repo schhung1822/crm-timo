@@ -33,6 +33,7 @@ import {
 } from "@/lib/format";
 import { awaitingPayment, isWaiting, orderReady, orderTotal } from "@/lib/orders";
 import { manyBranches, manyWarehouses, orderBranch, warehouseSpread } from "@/lib/places";
+import { orderEconomics, profitIndex } from "@/lib/profit";
 import {
   daysSince,
   KIND_LABEL,
@@ -46,6 +47,7 @@ import {
   type DocKind,
 } from "@/lib/queries";
 import { useData, useSessionUser } from "@/lib/store";
+import { payable } from "@/lib/suppliers";
 import { ProfitSection, SalesSection } from "./profit-card";
 
 type Row = { name: string; kg: number; total: number };
@@ -114,6 +116,7 @@ export function ReportView() {
     .sort()
     .reverse();
   const inMonth = (x: { date: string }) => x.date.startsWith(ym);
+  const index = profitIndex(data);
   const nameOf = (id: number) => data.customers.find((c) => c.id === id)?.name ?? "Khách đã xoá";
 
   const slips = data.slips.filter(inMonth);
@@ -223,7 +226,13 @@ export function ReportView() {
             title={kg(sumKg(inStock.map((r) => r.kg)))}
           />
           <Figure label="Đơn chờ hàng" value={waiting.length} />
-          <MoneyFigure label={`Nợ quá ${LATE_DAYS} ngày`} value={lateTotal} />
+          <MoneyFigure label={`Khách nợ quá ${LATE_DAYS} ngày`} value={lateTotal} />
+          {canSeeCost && (
+            <>
+              <MoneyFigure label="Nợ nhà cung cấp" value={payable(data, "fabric").total} />
+              <MoneyFigure label="Nợ vận chuyển" value={payable(data, "shipping").total} />
+            </>
+          )}
         </Figures>
         <Card size="sm" className="lg:col-span-2">
           <CardContent>
@@ -426,7 +435,10 @@ export function ReportView() {
                 const orders = data.orders.filter(
                   (o) => inMonth(o) && orderBranch(data, o) === b.id,
                 );
-                const value = orders.reduce((n, o) => n + (orderTotal(o) ?? 0), 0);
+                const value = orders.reduce(
+                  (n, o) => n + (orderEconomics(data, o, { index }).revenue ?? 0),
+                  0,
+                );
                 return {
                   key: b.id,
                   name: b.name,
@@ -437,15 +449,22 @@ export function ReportView() {
               })}
             />
             <p className="mt-3 text-xs text-muted-foreground">
-              Tính theo ngày đặt và giá bán trên đơn; đơn chưa đủ số lượng để tính tiền thì mới đếm
-              đơn, chưa cộng tiền.
+              Tính theo ngày đặt và giá bán, cùng cách với bảng xếp hạng nhân viên: đơn đặt theo cây mà hàng
+              chưa về thì ước số ký, đơn đã giao thì theo phiếu xuất. Đơn chưa có giá bán mới đếm đơn, chưa
+              cộng tiền.
             </p>
           </CardContent>
         </Card>
       )}
 
       {canSeeCost ? (
-        <ProfitSection ym={ym} months={shown.map((p) => p.ym)} onSelect={setYm} />
+        <ProfitSection
+          ym={ym}
+          months={shown.map((p) => p.ym)}
+          ownOnly={ownOnly}
+          onSelect={setYm}
+          onOpen={setDoc}
+        />
       ) : (
         sees("orders") && <SalesSection ym={ym} />
       )}

@@ -84,8 +84,22 @@ Giới hạn cần biết:
   công nợ, tồn kho đều tính từ cùng một sổ trong trình duyệt.
 - **Chặn sửa theo bảng, không theo trang.** Ví dụ Tồn kho và Xuất kho cùng ghi bảng cây vải: người có quyền Sửa ở Xuất kho
   nhưng chỉ Xem ở Tồn kho thì giao diện không cho sửa cây ở trang Tồn kho, nhưng máy chủ không phân biệt được hai việc đó.
-- Một số việc chạm nhiều mục: thu tiền, trả hàng cần Sửa ở Công nợ; trả tiền nhà cung cấp cần Sửa ở Nhà cung cấp,
+- Một số việc chạm nhiều mục: thu tiền, trả hàng (kể cả đưa cây về kho) chỉ cần Sửa ở Công nợ; trả tiền nhà cung cấp cần Sửa ở Nhà cung cấp,
   dù bấm từ trang nào. Lên đơn được phép thêm khách, nhà cung cấp mới, ghi tiền cọc và nhận hàng về kho.
+
+## Khách trả hàng
+
+Mở từ **chi tiết đơn → Khách trả hàng** (chỉ các phiếu xuất của đơn đó) hoặc **hồ sơ khách → Trả hàng** (mọi phiếu, kèm
+kiểu Chỉ giảm tiền). Nghiệp vụ là `createReturn` trong `lib/actions.ts`, giao diện ở `components/app/return-dialog.tsx`.
+
+- **Ở bước nào.** Chỉ trả được hàng đã xuất phiếu, nên nút có từ lúc đơn có phiếu xuất (thường là *Đã về chờ thanh toán*)
+  và cả sau khi *Hoàn thành*. Chưa xuất thì hàng vẫn là của kho: sửa số lượng hoặc xoá đơn. Trả hàng không đổi bước của đơn.
+- **Trả gì.** Một phiếu trả gồm nhiều màu; mỗi màu chọn cây nguyên, gõ số ký cắt lẻ, hoặc cả hai. Tiền tính theo giá và số ký
+  đã trừ lõi trên phiếu xuất. Phải chọn lý do; chọn *Khác* thì phải ghi rõ.
+- **Về tồn kho.** Mặc định đưa về kho đã xuất, đổi kho được. Cây nguyên trở lại làm hàng bán tự do, phần cắt lẻ thành một cây
+  mới cùng mẻ, giá nhập bình quân của dòng. Các cây này có dấu *Trả, lỗi vải* ở Tồn kho và Xuất kho. Bỏ chọn nếu hàng bỏ
+  đi. Hàng giao thẳng chỉ về kho được khi tên và màu trùng một mã trong Bảng thông tin vải.
+- **Lưu ở đâu.** `db/migrations/0023_return_details.sql` thêm lý do, kho nhận và cây nhận lại của từng món.
 
 ## Lên đơn nhanh
 
@@ -96,6 +110,8 @@ Giới hạn cần biết:
 - Ô **Nhà cung cấp** cũng vậy: chọn trong danh sách, bấm × để bỏ (lấy hàng sẵn trong kho), hoặc **Thêm nhà cung cấp mới**
   với tên và số điện thoại (không bắt buộc); tên trùng thì báo để chọn lại.
 - Chọn khách có sẵn thì form đơn hiện số điện thoại, địa chỉ và công nợ của khách.
+- Ô **Mã hàng** chỉ nhận mã có trong **Bảng thông tin vải** (`canOrder` trong `lib/orders.ts`); mã khác thì báo ngay dưới ô
+  và không lưu được đơn, phải thêm vải vào bảng trước. Đơn cũ đã ghi sẵn mã ngoài bảng thì vẫn sửa được với mã đó.
 - Gõ mã hàng (và màu) thì đơn giá tự điền theo **lần gần nhất khách đó mua mã này**, lấy từ đơn đặt hàng hoặc phiếu xuất
   (`lastSale` trong `lib/orders.ts`): ưu tiên dòng cùng màu; hàng đặt theo ký/mét chỉ lấy giá cùng đơn vị. Giá đã tự gõ
   thì không bị ghi đè, chỉ hiện dòng nhắc "Lần trước khách này mua…" kèm nút **Dùng giá này**.
@@ -161,6 +177,12 @@ trong một mã vải, khác với mã #1, #2… của Bảng màu chung, và đ
 mã vải đó nếu có, không thì mã #N của Bảng màu chung. Mã được tra lúc mở phiếu (`colorCodeOn` trong
 `lib/fabrics.ts`) chứ không lưu trên phiếu, nên sửa mã màu của vải thì phiếu cũ cũng hiện mã mới.
 
+**Mã màu là tên gọi chính.** Mỗi người gọi tên màu một kiểu nên xưởng gọi màu bằng mã trên thẻ: "W101 màu 05". Chọn màu
+khi lên đơn, chi tiết đơn, Kiểm hàng về, Nhập kho, Tồn kho, Xuất kho, hồ sơ khách và công nợ đều hiện "05 Xanh đậu"
+(`colorText` trong `lib/fabrics.ts`). Đã chọn vải có ghi mã màu thì gõ "05" hay "5" ra đúng màu 05 của vải đó
+(`searchFabricColors`), không ra màu #5 của Bảng màu chung; muốn tìm theo số chung thì gõ "#5". Vải chưa ghi mã màu nào
+thì vẫn hiện và tìm theo số chung. Bảng màu chung chỉ còn để lọc và làm báo cáo theo nhóm màu.
+
 **Kiểm tra trùng.**
 
 - *Mã vải*: gõ hoặc AI đọc ra mã đã có trong bảng thì báo ngay dưới ô mã và không lưu được. Đang thêm vải mới thì có
@@ -170,6 +192,10 @@ mã vải đó nếu có, không thì mã #N của Bảng màu chung. Mã đư�
   chỉ ghi thêm mã. Dòng trùng mã hoặc trùng màu do tự gõ thì viền đỏ và chặn lưu; máy chủ có thêm chỉ mục duy nhất.
 - *Bảng màu chung*: tên màu AI đặt mà đã có trong Bảng màu thì dùng màu đó; chưa có thì là "Màu mới", sửa được tên
   và màu hiển thị ngay trên dòng, và được thêm vào Bảng màu chung trong cùng lần lưu vải.
+- *Trùng tên nhưng khác màu*: cây, đơn và phiếu lưu màu theo tên, nên hai màu khác nhau không được chung một tên. AI đọc ra
+  tên đã có mà màu trên ảnh lệch rõ (`colorGap` quá `SAME_COLOR_GAP` trong `lib/fabric-scan.ts`), hoặc hai mã của cùng
+  một vải bị đặt cùng tên, thì dòng đó thành màu riêng tên kèm mã, vd. "Xanh ngọc W102-05". Dòng hiện màu có sẵn bên
+  cạnh để so, kèm nút **Dùng màu có sẵn**. Lệch ít (do ánh sáng khi chụp) thì vẫn dùng chung màu có sẵn.
 
 Cần biết:
 
@@ -218,12 +244,12 @@ thì các ô chọn, cột và dòng in tương ứng tự ẩn, ứng dụng ch
 đặt hàng đều ghi chi nhánh; trang Đặt hàng lọc được theo chi nhánh; Báo cáo có thẻ "Đơn đặt trong tháng theo chi nhánh";
 tệp xuất đơn có cột **Chi nhánh**.
 
-**Xoá.** Kho chỉ xoá được khi trống và chưa có phiếu nhập, phiếu xuất nào; chi nhánh chỉ xoá được khi chưa có đơn (khoá
+**Xoá.** Kho chỉ xoá được khi trống và chưa có phiếu nhập, xuất, trả hàng nào; chi nhánh chỉ xoá được khi chưa có đơn (khoá
 ngoại trong cơ sở dữ liệu cũng chặn). Không dùng nữa thì đổi tên. Sửa hai danh sách cần quyền Sửa ở Cài đặt
 (`WRITES.settings` trong `lib/permissions.ts`).
 
 Giới hạn: chưa giới hạn nhân viên theo kho hay chi nhánh (ai có quyền ở mục nào thì thấy mọi kho, mọi chi nhánh của mục
-đó); chuyển kho chưa có phiếu điều chuyển để in; công nợ và lợi nhuận chưa tách theo chi nhánh.
+đó); chuyển kho chưa có phiếu điều chuyển để in; công nợ chưa tách theo chi nhánh.
 
 ## Cước vận chuyển và ba phần công nợ
 
@@ -243,8 +269,28 @@ vị vận chuyển chưa có thì gõ tên vào ô chọn rồi bấm Thêm nga
 - Có cước thì phải chọn **đơn vị vận chuyển** của đơn (cột `orders.carrier_id`), để cước vào được công nợ vận chuyển.
 - **Chi phí khác** (đồng) nay chỉ dành cho thuế, phí chuyển tiền…; cước không ghi ở đây nữa. Đơn cũ đang gộp cước trong
   Chi phí khác thì vẫn giữ nguyên số, muốn tách thì sửa lại ở hộp Chốt giá nhập.
-- Lãi tạm tính = doanh thu − tiền vải − cước vận chuyển − chi phí khác (`lib/profit.ts`). Báo cáo lãi có thêm ô Cước
-  vận chuyển. Giá trị tồn kho (`Roll.cost`) vẫn chỉ gồm tiền vải.
+- Lãi tạm tính = doanh thu − tiền vải − cước vận chuyển − chi phí khác (xem mục dưới). Giá trị tồn kho (`Roll.cost`)
+  vẫn chỉ gồm tiền vải.
+
+### Lợi nhuận tạm tính
+
+Trang **Báo cáo** (người xem được mục Nhà cung cấp) tính lãi của một tháng bằng `monthProfit` trong `lib/profit.ts`. Ô Lãi
+tạm tính ở Tổng quan và ô lãi trong chi tiết đơn dùng cùng cách tính:
+
+- **Theo đơn**: các đơn *đặt* trong tháng. Đơn đang chạy tính theo giá bán và số lượng trên đơn (đặt theo cây mà chưa cân
+  thì ước số ký), ghi là *dự kiến*. Đơn đã giao thì doanh thu lấy theo phiếu xuất: đã trừ lõi và hàng khách trả.
+- **Bán thẳng**: các phiếu *xuất* trong tháng không theo đơn nào, và các lần giảm trừ không gắn phiếu. Phiếu của đơn đã
+  nằm trong đơn nên không cộng hai lần.
+- **Tiền vải** lấy theo thứ tự: giá nhập trên đơn; giá nhập của chính các cây; bình quân các cây cùng mã trong sổ; giá
+  nhập tệ ở Bảng thông tin vải × tỷ giá. Hai nguồn sau được ghi chú *giá nhập ước tính*. Hộp Chốt giá nhập không ước, để
+  còn thấy dòng nào chưa nhập giá.
+- Hàng khách trả (cây nguyên hay phần cắt lẻ) đã nhập lại kho thì không tính tiền vải; không nhập lại kho thì vẫn tính. Hàng trả trừ vào đúng
+  đơn, phiếu đã bán, dù khách trả ở tháng sau.
+- **Lãi theo từng nhóm** chia theo mã vải, từng màu, khách, đơn/phiếu, nhà cung cấp, chi nhánh; bấm một dòng để xem từng
+  khoản và bình quân mỗi ký. Chi phí khác của đơn chia cho các dòng theo doanh thu, nên cộng các nhóm luôn bằng tổng.
+- **Chưa tính được lãi** liệt kê đơn, phiếu còn thiếu giá nhập, giá bán hoặc số lượng.
+
+Lãi này chưa trừ lương, mặt bằng và chi phí chung. Bán thẳng chưa trừ cước, vì giá nhập trên cây không gồm cước.
 
 **Đơn vị vận chuyển** nằm chung bảng với nhà cung cấp, phân biệt bằng cột `suppliers.kind` (`fabric` | `shipping`), và
 dùng chung phiếu chi. Trang **Nhà cung cấp** có hai tab: Nhà cung cấp vải, Đơn vị vận chuyển; mỗi bên có sổ nợ riêng
@@ -278,24 +324,33 @@ phần đã về**. Cần quyền Sửa ở mục Đặt hàng.
 
 - Hộp tách đơn điền sẵn **đúng phần đã về đang giữ cho đơn** của từng dòng (số cây, hoặc số ký). Sửa lại được: tách cả
   dòng, tách một phần, hay tách cả hàng chưa về. Đơn chưa nhập kho cây nào thì gõ tay số lượng muốn tách.
-- **Đơn mới** có số đơn riêng, cùng khách, nhà cung cấp, đơn vị vận chuyển, tỷ giá, người phụ trách, chi nhánh, ngày
-  đặt, nhãn; mỗi dòng giữ nguyên giá bán, giá nhập và cước. Phiếu đặt hàng, mã QR, ảnh xác minh thanh toán, phiếu xuất
-  và bước Hoàn thành đều của riêng nó. Phiếu và thẻ đơn ghi "tách từ DH…" để khách đối chiếu.
+- **Số đơn**: DH0013 tách ra thì phần còn lại là **DH0013A**, đơn mới là **DH0013B**; tách tiếp thì tới DH0013C
+  (`splitNos`). Đơn mới cùng khách, nhà cung cấp, đơn vị vận chuyển, tỷ giá, người phụ trách, chi nhánh, ngày đặt, nhãn;
+  mỗi dòng giữ nguyên giá bán, giá nhập và cước. Phiếu, mã QR, ảnh xác minh thanh toán, phiếu xuất và bước Hoàn thành
+  đều của riêng nó. Đổi khách, người phụ trách hay chi nhánh ở một đơn thì cả nhóm đổi theo.
+- **Vẫn thấy đủ hàng của đơn ban đầu**: chi tiết đơn, phiếu đặt hàng và ảnh gửi Zalo in thêm phần hàng ở đơn tách kia
+  bằng chữ mờ, dưới mã sản phẩm ghi "Ở đơn DH0013B, chờ hàng về". Phần này không tính tiền. Thẻ Kanban và dạng Bảng chỉ
+  ghi tổng số mã, màu, cây của mỗi đơn (`orderSummary`), kèm cùng ghi chú đó.
+- **Tự gộp lại** (`rejoin`): khi một đơn chuyển bước mà mọi đơn trong nhóm về cùng một trạng thái thì chúng gộp làm một và
+  lấy lại số DH0013. Vừa tách xong hai đơn cùng cột thì chưa gộp. Dòng cùng hàng cùng giá cộng lại; tiền cọc, cây đang
+  giữ, phiếu xuất, các lần trả tiền, chi phí khác, ảnh, nhật ký dồn về một đơn. Hai bên khác nhà cung cấp, đơn vị vận
+  chuyển hoặc tỷ giá thì không tự gộp, chi tiết đơn ghi rõ lý do. Người chuyển bước không cần quyền ở mục Nhà cung cấp
+  hay Công nợ (`onlyMerged` trong `lib/permissions.ts`).
 - **Cây đã về** đi theo phần tách: đặt theo cây thì lấy các cây về trước, đặt theo ký thì lấy các cây vừa số ký. Số ký
   thực về (đơn đặt theo cây, tính tiền theo ký) chia theo đúng các cây mỗi đơn giữ, nên đơn mới ra tiền ngay còn đơn gốc
   chờ hàng về nốt.
-- Phần tách đã về đủ thì đơn mới vào thẳng cột **Đã về chờ thanh toán** (đổi được bằng ô tích trong hộp), không thì nằm
-  cùng cột với đơn gốc.
+- Đơn mới chỉ vào thẳng cột **Đã về chờ thanh toán** khi hàng của nó đã nhập kho đủ. Chưa nhập thì nằm cùng cột với đơn
+  gốc, hàng về phải qua **Kiểm hàng về** như mọi đơn.
 - **Tiền cọc** mặc định ở lại đơn gốc; muốn trừ vào đơn mới thì nhập số chuyển sang (có nút chia theo tỷ lệ tiền hàng).
   Phiếu thu cọc được chia lại theo, tổng tiền khách đã trả không đổi.
 - Ở lại đơn gốc: phần hàng chưa tách, các phiếu đã xuất cho khách, các lần đã trả nhà cung cấp và vận chuyển, chi phí
   khác, ảnh và nhật ký. Tổng tiền vải, tổng cước phải trả của hai đơn cộng lại vẫn bằng trước khi tách.
 - Tách nhiều lần được, kể cả tách tiếp từ đơn đã tách; mọi đơn cùng nhóm trỏ về một đơn gốc (cột `orders.split_from`)
-  và chi tiết đơn có đường dẫn qua lại. Xoá đơn gốc thì các đơn tách thành đơn thường. Tệp xuất đơn có cột **Tách từ
+  và chi tiết đơn có đường dẫn qua lại. Xoá bớt mà chỉ còn một đơn thì đơn đó lấy lại số ban đầu. Tệp xuất đơn có cột **Tách từ
   đơn**.
 
-Giới hạn: đơn đã Hoàn thành không tách được; đơn gốc phải còn lại ít nhất một dòng; chưa có thao tác gộp lại hai đơn đã
-tách (sửa tay bằng Sửa đơn); đặt theo mét thì kho không đo được nên chỉ chuyển cây khi tách cả dòng.
+Giới hạn: đơn đã Hoàn thành không tách được; đơn gốc phải còn lại ít nhất một dòng; đặt theo mét thì kho không đo được
+nên chỉ chuyển cây khi tách cả dòng. Đơn tách từ trước khi có số A, B được đổi số bằng `0022_split_order_no.sql`.
 
 ## Getting Started
 

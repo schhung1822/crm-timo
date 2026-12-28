@@ -17,7 +17,7 @@ import {
   slipFootLabel,
   slipHead,
 } from "@/components/app/slip-paper";
-import { returnItemColorCode, slipLineColorCode, withColorCode } from "@/lib/fabrics";
+import { returnItemColorCode, slipLineColorCode } from "@/lib/fabrics";
 import { kgNum, money, moneyInWords, num, sameRuns } from "@/lib/format";
 import { slipWarehouseName } from "@/lib/places";
 import {
@@ -28,6 +28,8 @@ import {
   lotsOf,
   METHOD_LABEL,
   lineTotal,
+  returnNote,
+  returnRows,
   slipNet,
   slipRolls,
   type DocKind,
@@ -35,7 +37,7 @@ import {
 import { downloadFile, shareFile, ZALO } from "@/lib/share";
 import { DOC_BLANKS, documentImage, SIGNERS, type DocImage } from "@/lib/slip-image";
 import { useData } from "@/lib/store";
-import type { Data, Slip } from "@/lib/types";
+import type { Data, Return, Slip } from "@/lib/types";
 import { useLast } from "./bits";
 import { useImageFile } from "./use-image-file";
 
@@ -78,7 +80,11 @@ function Preview({ doc }: { doc: DocRef }) {
   const image = useImageFile(
     `${no || "phieu"}.png`,
     `${doc.kind}-${no}-${info?.delta}-${info?.after}-${hide}-${codes}-${
-      record && "lines" in record ? slipWarehouseName(data, record) : ""
+      record && "lines" in record
+        ? slipWarehouseName(data, record)
+        : record && "items" in record
+          ? returnNote(data, record)
+          : ""
     }`,
     async () => {
       if (!info) throw new Error("Không có phiếu");
@@ -177,39 +183,9 @@ function Paper({ data, doc, hide }: { data: Data; doc: DocRef; hide: boolean }) 
       />
 
       {"lines" in record && <SlipTable data={data} slip={record} hide={hide} />}
-      {"items" in record && (
-        <table className="w-full border-collapse">
-          <thead>
-            <tr className="bg-[#fff6f6]">
-              <th className={slipHead}>Hàng trả lại</th>
-              <th className={slipHead}>Số ký</th>
-              <th className={slipHead}>Đơn giá</th>
-            </tr>
-          </thead>
-          <tbody>
-            {record.items.map((i) => (
-              <tr key={`${i.line}-${i.roll}`} className="break-inside-avoid">
-                <td className={cell}>
-                  {[i.label, withColorCode(returnItemColorCode(data, record, i), i.color)]
-                    .filter(Boolean)
-                    .join(", ")}
-                  {i.roll === null && " (cắt ký lẻ)"}
-                </td>
-                <td className={`${cell} text-right`}>{kgNum(i.kg)}</td>
-                <td className={`${cell} text-right`}>{num(i.price)}</td>
-              </tr>
-            ))}
-            <Blanks rows={record.items.length} cols={3} />
-          </tbody>
-        </table>
-      )}
+      {"items" in record && record.items.length > 0 && <ReturnTable data={data} ret={record} />}
       {"method" in record && <p>Hình thức: {METHOD_LABEL[record.method]}</p>}
-      {"restocked" in record && record.slipId !== null && (
-        <p>
-          Trả từ phiếu {data.slips.find((s) => s.id === record.slipId)?.no}.{" "}
-          {record.restocked ? "Hàng đã nhập lại kho." : "Hàng không nhập lại kho."}
-        </p>
-      )}
+      {"items" in record && returnNote(data, record) && <p>{returnNote(data, record)}</p>}
       {"note" in record && record.note && <p>Ghi chú: {record.note}</p>}
 
       {!hide && (
@@ -265,6 +241,46 @@ function Blanks({ rows, cols }: { rows: number; cols: number }) {
       ))}
     </tr>
   ));
+}
+
+/** Hàng trả gộp theo từng màu như phiếu xuất: các cây trả nguyên, phần cắt lẻ, số ký và tiền. */
+function ReturnTable({ data, ret }: { data: Data; ret: Return }) {
+  const rows = returnRows(ret);
+  const spans = sameRuns(rows.map((r) => r.item.label));
+  return (
+    <table className="w-full border-collapse">
+      <thead>
+        <tr className="bg-[#fff6f6]">
+          <th className={slipHead}>Hàng trả lại</th>
+          <th className={slipHead}>Mầu sắc</th>
+          <th className={slipHead}>Cây</th>
+          <th className={slipHead}>Số ký</th>
+          <th className={slipHead}>Đơn giá</th>
+          <th className={slipHead}>Thành tiền</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={r.item.line} className="break-inside-avoid">
+            <ProductCell rows={spans[i]} name={r.item.label} />
+            <td className={cell}>
+              <SlipColor code={returnItemColorCode(data, ret, r.item)} name={r.item.color} />
+              <div className="text-[0.85em] text-neutral-600">
+                {[r.rolls.map((n) => kgNum(n)).join(" · "), r.cut > 0 && `cắt lẻ ${kgNum(r.cut)}`]
+                  .filter(Boolean)
+                  .join(", ")}
+              </div>
+            </td>
+            <td className={`${cell} text-right`}>{r.rolls.length || "—"}</td>
+            <td className={`${cell} text-right`}>{kgNum(r.kg)}</td>
+            <td className={`${cell} text-right`}>{num(r.item.price)}</td>
+            <td className={`${cell} text-right`}>{money(r.total)}</td>
+          </tr>
+        ))}
+        <Blanks rows={rows.length} cols={6} />
+      </tbody>
+    </table>
+  );
 }
 
 function SlipTable({ data, slip, hide }: { data: Data; slip: Slip; hide: boolean }) {

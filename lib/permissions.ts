@@ -330,21 +330,30 @@ type RollLike = {
   orderId: number | null;
 };
 
-/** Các kiểu thay đổi cây giữa bản cũ (`before`, theo mã) và các cây gửi lên. */
+/**
+ * Các kiểu thay đổi cây giữa bản cũ (`before`, theo mã) và các cây gửi lên. `returns` là các phiếu trả hàng ghi cùng
+ * lúc: nhận trả một cây còn làm cây đó hết thuộc đơn, có khi sang kho khác, và phần cắt lẻ về kho thành cây mới; các
+ * việc đó đều tính là nhận trả ("ship"), để người ghi công nợ không cần thêm quyền ở Đặt hàng hay Tồn kho.
+ */
 export function rollChanges(
   before: Map<number, RollLike>,
   upsert: RollLike[],
   removed: number,
+  returns: { items?: { rollId?: number | null }[] }[] = [],
 ): RollChange[] {
   const out = new Set<RollChange>();
+  const back = new Set(returns.flatMap((r) => (r.items ?? []).map((i) => i.rollId)));
   if (removed) out.add("remove");
   for (const r of upsert) {
     const old = before.get(r.id) as Record<string, unknown> | undefined;
+    const returned = back.has(r.id) && r.slipId === null && r.orderId === null;
     if (!old) {
-      out.add("add");
+      out.add(returned ? "ship" : "add");
       continue;
     }
+    const received = returned && old.slipId != null;
     for (const [k, v] of Object.entries(r)) {
+      if (received && (k === "orderId" || k === "warehouseId")) continue;
       if (k === "id" || JSON.stringify(v ?? null) === JSON.stringify(old[k] ?? null)) continue;
       out.add(
         k === "kg" || k === "lot"
@@ -360,6 +369,61 @@ export function rollChanges(
     }
   }
   return [...out];
+}
+
+/** Các bảng có dòng gắn với đơn, phải dồn về đơn gốc khi các đơn tách tự gộp lại. */
+export const ORDER_LINKED = ["slips", "payments", "receipts"] as const;
+export type OrderLinked = (typeof ORDER_LINKED)[number];
+type LinkedRow = { id: number; orderId?: number | null; amount?: number };
+
+/** Dạng chuỗi không phụ thuộc thứ tự khoá, để so một dòng trong sổ với dòng máy khách gửi lên. */
+const canon = (v: unknown): string =>
+  Array.isArray(v)
+    ? `[${v.map(canon).join()}]`
+    : v && typeof v === "object"
+      ? `{${Object.entries(v)
+          .filter(([, x]) => x != null)
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .map(([k, x]) => `${k}:${canon(x)}`)
+          .join()}}`
+      : JSON.stringify(v ?? null);
+
+/**
+ * Thay đổi ở một bảng có phải chỉ do các đơn tách tự gộp lại (xem `rejoin` trong lib/orders.ts) hay không: mọi dòng
+ * chỉ đổi từ đơn tách sang đơn gốc, còn phiếu thu cọc thì dồn làm một mà tổng tiền không đổi. Người chuyển bước đơn
+ * không cần có quyền ở các bảng đó mới gộp được. `before` là các dòng đang có trong sổ, `merged` là đơn bị gộp (đã
+ * xoá) → đơn gốc.
+ */
+export function onlyMerged(
+  table: OrderLinked,
+  before: Map<number, LinkedRow>,
+  change: { upsert: LinkedRow[]; remove: number[] },
+  merged: Map<number, number>,
+): boolean {
+  const roots = new Set(merged.values());
+  const sums = table === "receipts";
+  const rootOf = (r: LinkedRow | undefined) => {
+    const to = r?.orderId == null ? undefined : (merged.get(r.orderId) ?? r.orderId);
+    return to !== undefined && roots.has(to) ? to : undefined;
+  };
+  // Số tiền mỗi đơn gốc bị lệch đi sau thay đổi; gộp đúng thì bằng 0.
+  const drift = new Map<number, number>();
+  const add = (root: number, n: number) => drift.set(root, (drift.get(root) ?? 0) + n);
+  for (const id of change.remove) {
+    const old = before.get(id);
+    const root = rootOf(old);
+    if (!sums || root === undefined || !merged.has(old!.orderId!)) return false;
+    add(root, old!.amount ?? 0);
+  }
+  for (const r of change.upsert) {
+    const old = before.get(r.id);
+    const root = rootOf(old);
+    if (root === undefined || r.orderId !== root) return false;
+    const rest = (x: LinkedRow) => canon({ ...x, orderId: null, ...(sums && { amount: null }) });
+    if (rest(old!) !== rest(r)) return false;
+    if (sums) add(root, (old!.amount ?? 0) - Number(r.amount));
+  }
+  return [...drift.values()].every((n) => Math.abs(n) < 0.5);
 }
 
 export type ChangeSummary = {

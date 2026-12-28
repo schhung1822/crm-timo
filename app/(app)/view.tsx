@@ -51,7 +51,7 @@ import {
   unpaidOrders,
   weekdayDate,
 } from "@/lib/overview";
-import { COST_PENDING_LABEL, costPending, monthEconomics } from "@/lib/profit";
+import { COST_PENDING_LABEL, costPending, monthProfit } from "@/lib/profit";
 import { daysSince, LATE_DAYS, lateCustomers, slipNet } from "@/lib/queries";
 import { paymentProofs } from "@/lib/orders";
 import { useData, useSessionUser } from "@/lib/store";
@@ -96,7 +96,7 @@ export function OverviewView() {
     const kind = costPending(data, order);
     return kind ? [{ order, kind }] : [];
   });
-  const profit = monthEconomics(data, pace.ym);
+  const profit = monthProfit(data, pace.ym);
   const inStock = data.rolls.filter((r) => r.slipId === null);
   const held = inStock.filter((r) => r.orderId !== null).length;
   const slipsToday = data.slips.filter((s) => s.date === now);
@@ -174,13 +174,13 @@ export function OverviewView() {
         label={`Lãi tạm tính ${shortMonth(pace.ym)}`}
         href="/bao-cao"
         icon={BadgeDollarSignIcon}
-        value={profit.counted.length ? <Amount value={profit.profit} /> : "Chưa có"}
+        value={profit.counted.length ? <Amount value={profit.total.profit} /> : "Chưa có"}
       >
         {profit.counted.length === 0
-          ? "Chưa đơn nào đủ giá bán và giá nhập để tính"
-          : `${profit.margin === null ? "" : `${percent(profit.margin)} doanh thu, `}tính trên ${num(
+          ? "Chưa đơn, phiếu nào đủ giá bán và giá nhập để tính"
+          : `${profit.total.margin === null ? "" : `${percent(profit.total.margin)} doanh thu, `}tính trên ${num(
               profit.counted.length,
-            )}/${num(profit.rows.length)} đơn`}
+            )}/${num(profit.docs.length)} đơn, phiếu`}
       </Tile>
     ),
     sees("orders") && (

@@ -62,12 +62,14 @@ export function Signatures({ who, hint }: { who: string[]; hint?: string | null 
  * Ô tên sản phẩm. Các dòng liền nhau cùng một sản phẩm (nhiều màu) dùng chung một ô gộp, tên nằm giữa ô.
  * `rows` lấy từ `sameRuns`: số dòng ô này chiếm, 0 là dòng đã nằm trong ô gộp phía trên nên không vẽ ô.
  * Ô gộp được phép nối sang trang sau khi in, nên không mang luật cấm ngắt của `slipCell`.
+ * `note` là dòng ghi chú nhỏ dưới tên, vd. hàng này nằm ở đơn tách nào.
  */
-export function ProductCell({ rows, name }: { rows: number; name: string }) {
+export function ProductCell({ rows, name, note }: { rows: number; name: string; note?: string }) {
   if (rows === 0) return null;
   return (
     <td rowSpan={rows} className={cn(rows > 1 ? `${cellBox} align-middle` : slipCell, "font-bold")}>
       {name}
+      {note && <span className="block text-[0.85em] font-normal italic">{note}</span>}
     </td>
   );
 }
