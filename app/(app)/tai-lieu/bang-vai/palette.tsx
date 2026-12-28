@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useState } from "react";
 import { cn } from "cn";
-import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { CameraIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useCanEdit } from "@/components/app/access";
 import {
   Confirm,
@@ -29,7 +29,7 @@ import type { PaletteColor } from "@/lib/types";
 let opened = 0;
 
 /** Tab Bảng màu của Bảng thông tin vải: danh sách màu dùng chung của cả xưởng. */
-export function PaletteTab() {
+export function PaletteTab({ onFind }: { onFind: () => void }) {
   const data = useData();
   const canEdit = useCanEdit()("colors");
   const [query, setQuery] = useState("");
@@ -124,17 +124,23 @@ export function PaletteTab() {
           label="Tìm theo tên hoặc mã màu"
           value={query}
           onChange={setQuery}
-          className="min-w-0 flex-1 sm:max-w-sm"
+          className="min-w-0 flex-1 max-sm:basis-full sm:max-w-sm"
         />
-        {canEdit && (
-          <Button
-            className={cn(goldButton, "ml-auto h-10")}
-            onClick={() => setEditing({ key: ++opened, id: null })}
-          >
-            <PlusIcon />
-            Thêm màu
+        <div className="flex gap-2 max-sm:w-full sm:ml-auto">
+          <Button variant="outline" className="h-10 bg-card max-sm:flex-1" onClick={onFind}>
+            <CameraIcon />
+            Tìm màu bằng ảnh
           </Button>
-        )}
+          {canEdit && (
+            <Button
+              className={cn(goldButton, "h-10 max-sm:flex-1")}
+              onClick={() => setEditing({ key: ++opened, id: null })}
+            >
+              <PlusIcon />
+              Thêm màu
+            </Button>
+          )}
+        </div>
       </div>
       {shown.length === 0 ? (
         <Empty>

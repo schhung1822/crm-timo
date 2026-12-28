@@ -22,6 +22,8 @@
   --secondary: #e6e7f4;
   --secondary-foreground: #33367b;
   --muted: #eef0f7;
+  /* Nền xám của các hộp nhiều phần, đậm hơn nền trang để khối trắng nổi lên */
+  --canvas: #e6e8f1;
   --muted-foreground: #565c76;
   --accent: #e6e7f4;
   --accent-foreground: #33367b;
@@ -61,6 +63,7 @@
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
+  --color-canvas: var(--canvas);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);

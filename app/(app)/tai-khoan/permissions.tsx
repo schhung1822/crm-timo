@@ -13,6 +13,7 @@ import {
   DEFAULTS,
   LEVEL_LABEL,
   LEVELS,
+  lockedSection,
   MANAGED_ROLES,
   SECTIONS,
   type Level,
@@ -37,12 +38,15 @@ function LevelPicker({
   label,
   value,
   editable,
+  locked,
   onChange,
 }: {
   name: string;
   label: string;
   value: Level;
   editable: boolean;
+  /** Vai trò này không bao giờ được vào mục, chỉ chọn được Không */
+  locked: boolean;
   onChange: (level: Level) => void;
 }) {
   return (
@@ -52,11 +56,17 @@ function LevelPicker({
       className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 sm:w-60"
     >
       {LEVELS.map((level) => {
-        const disabled = level === "edit" && !editable;
+        const disabled = (level === "edit" && !editable) || (locked && level !== "none");
         return (
           <label
             key={level}
-            title={disabled ? "Mục này chỉ để xem" : undefined}
+            title={
+              !disabled
+                ? undefined
+                : locked
+                  ? "Chỉ chủ xưởng và kế toán được vào mục này"
+                  : "Mục này chỉ để xem"
+            }
             className={cn(
               "relative flex h-8 cursor-pointer items-center justify-center rounded-md text-sm font-medium text-muted-foreground transition-colors select-none has-focus-visible:ring-3 has-focus-visible:ring-ring/50",
               !disabled && "not-has-checked:hover:bg-card",
@@ -201,6 +211,7 @@ export function PermissionsEditor() {
               label={`Quyền ${ROLE_LABEL[role]} với ${s.label}`}
               value={current[s.key]}
               editable={s.editable}
+              locked={lockedSection(role, s.key)}
               onChange={(level) => set({ [s.key]: level })}
             />
           </li>

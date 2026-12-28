@@ -105,7 +105,7 @@ export const SECTIONS: SectionInfo[] = [
     key: "suppliers",
     label: "Nhà cung cấp",
     href: "/nha-cung-cap",
-    hint: "Thêm, sửa nhà cung cấp và đơn vị vận chuyển; chốt giá nhập, cước vận chuyển của đơn; trả tiền vải và trả cước.",
+    hint: "Thêm, sửa nhà cung cấp và đơn vị vận chuyển; chốt giá nhập, cước vận chuyển của đơn; trả tiền vải và trả cước. Chỉ chủ xưởng và kế toán vào được.",
     editable: true,
   },
   {
@@ -127,7 +127,7 @@ export const SECTIONS: SectionInfo[] = [
     key: "reports",
     label: "Báo cáo",
     href: "/bao-cao",
-    hint: "Doanh thu, lãi, biểu đồ.",
+    hint: "Doanh thu, biểu đồ. Phần lãi và giá nhập chỉ chủ xưởng và kế toán thấy.",
     editable: false,
   },
   {
@@ -178,7 +178,7 @@ export const DEFAULTS: Record<ManagedRole, Permissions> = {
     debt: "none",
     leads: "none",
     customers: "view",
-    suppliers: "view",
+    suppliers: "none",
     colors: "edit",
     docs: "view",
     reports: "none",
@@ -207,6 +207,12 @@ const isLevel = (x: unknown): x is Level => LEVELS.includes(x as Level);
 const clamp = (s: Section, level: Level): Level =>
   level === "edit" && !INFO[s].editable ? "view" : level;
 
+/**
+ * Mục mà vai trò không bao giờ được vào, dù chủ xưởng cài gì: trang Nhà cung cấp toàn tiền vải và cước, chỉ dành cho
+ * người được xem giá nhập (xem `seesCost`).
+ */
+export const lockedSection = (role: Role, s: Section) => s === "suppliers" && !seesCost(role);
+
 /** Ghép quyền đã lưu (có thể thiếu mục, có giá trị lạ) với mặc định của vai trò. */
 export function permissionsFor(role: Role, saved?: Record<string, unknown> | null): Permissions {
   if (role === "owner") return FULL;
@@ -214,7 +220,7 @@ export function permissionsFor(role: Role, saved?: Record<string, unknown> | nul
   const out = {} as Permissions;
   for (const k of SECTION_KEYS) {
     const v = saved?.[k];
-    out[k] = clamp(k, isLevel(v) ? v : base[k]);
+    out[k] = lockedSection(role, k) ? "none" : clamp(k, isLevel(v) ? v : base[k]);
   }
   return out;
 }
@@ -235,11 +241,12 @@ export function firstAllowedHref(p: Permissions): string | null {
 }
 
 /**
- * Giá nhập tệ của từng mã vải (Bảng thông tin vải) chỉ quản lý và kế toán được xem. Theo vai trò chứ
- * không theo mức quyền của mục: thủ kho sửa được bảng vải nhưng vẫn không thấy giá nhập. Máy chủ
- * không gửi số này cho vai trò khác (xem `loadBook`), nên ẩn ở giao diện không phải lớp chắn duy nhất.
+ * Giá nhập, cước vận chuyển và lãi chỉ quản lý (chủ xưởng) và kế toán được xem, ở mọi nơi: đơn hàng, cây vải, Bảng
+ * thông tin vải, báo cáo. Theo vai trò chứ không theo mức quyền của mục: nhân viên bán hàng sửa được đơn, thủ kho sửa
+ * được bảng vải nhưng vẫn không thấy. Máy chủ không gửi các số này cho vai trò khác (xem lib/costs.ts), nên ẩn ở giao
+ * diện không phải lớp chắn duy nhất.
  */
-export const seesFabricCost = (role: Role) => role === "owner" || role === "accountant";
+export const seesCost = (role: Role) => role === "owner" || role === "accountant";
 
 // ---------------------------------------------------------------------------
 // Quyền ghi theo bảng

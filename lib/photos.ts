@@ -79,6 +79,16 @@ export async function scanPicture(file: Blob, maxBytes: number): Promise<Blob> {
   }
 }
 
+/** Ảnh vẽ sẵn trên khung (cạnh dài không quá `max`, đã xoay đúng chiều) để đọc màu từng điểm ngay trong trình duyệt. */
+export async function pictureCanvas(file: Blob, max: number) {
+  const image = await createImageBitmap(file, { imageOrientation: "from-image" });
+  try {
+    return draw(image, max);
+  } finally {
+    image.close();
+  }
+}
+
 /** Bản JPEG của một ảnh. Ảnh đã là JPEG thì giữ nguyên, không nén lại. */
 export async function asJpeg(blob: Blob): Promise<Blob> {
   if (blob.type === JPEG) return blob;

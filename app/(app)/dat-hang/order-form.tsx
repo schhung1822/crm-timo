@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PlusIcon } from "lucide-react";
+import { cn } from "cn";
+import { ClipboardListIcon, PackageIcon, PlusIcon, UserRoundIcon } from "lucide-react";
 import { Confirm, Field, MoneyInput, Picker, TextInput, useLast } from "@/components/app/bits";
 import {
   findDuplicate,
@@ -9,6 +10,7 @@ import {
   PartyCombobox,
   type PartyOption,
 } from "@/components/app/party-combobox";
+import { canvas, Chip, Panel } from "@/components/app/panel";
 import { BranchPicker, lastBranch, rememberBranch } from "@/components/app/places";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,6 +20,7 @@ import {
   createOrder,
   findProduct,
   lastSale,
+  orderSummary,
   orderTotal,
   PHONE_DIGITS,
   updateOrder,
@@ -104,7 +107,7 @@ export function OrderFormDialog({
       }}
     >
       <DialogContent
-        className="sm:max-w-2xl"
+        className="sm:max-w-2xl lg:max-w-[min(68rem,calc(100vw-4rem))]"
         bodyClassName="flex flex-col gap-0 overflow-hidden p-0 max-md:pt-0"
       >
         {shown && (
@@ -305,9 +308,13 @@ function OrderForm({
           {order ? `Sửa ${order.no}` : copy ? `Đơn mới, chép từ ${copy.no}` : "Đơn đặt hàng mới"}
         </DialogTitle>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
-        <div className="flex min-w-0 flex-col gap-4">
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+      <div
+        className={cn(
+          canvas,
+          "grid min-h-0 items-start gap-4 overflow-y-auto overscroll-contain p-4 max-md:gap-2.5 max-md:p-2.5 lg:grid-cols-[21rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr]",
+        )}
+      >
+        <Panel title="Khách hàng" icon={UserRoundIcon}>
             {nc ? (
               <NewPartyBox
                 title="Khách mới"
@@ -356,22 +363,7 @@ function OrderForm({
                 )}
               </NewPartyBox>
             ) : (
-              <Field
-                label="Khách hàng"
-                hint={
-                  customer && (
-                    <>
-                      <span className="block">
-                        {[customer.phone, customer.address].filter(Boolean).join(", ") ||
-                          "Chưa có số điện thoại và địa chỉ"}
-                      </span>
-                      <span className="block">
-                        {owed < 0 ? `Trả trước ${money(-owed)}` : `Đang nợ ${money(owed)}`}
-                      </span>
-                    </>
-                  )
-                }
-              >
+              <Field label="Tên hoặc số điện thoại">
                 {(id) => (
                   <PartyCombobox
                     id={id}
@@ -385,7 +377,62 @@ function OrderForm({
                 )}
               </Field>
             )}
-            <Field label="Ngày đặt">
+            {customer && !nc && (
+              <div className="flex flex-col gap-1.5 rounded-lg bg-sky-50 px-3 py-2.5 ring-1 ring-sky-200 ring-inset">
+                <p className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-sky-900">
+                    {customer.phone || "Chưa có số điện thoại"}
+                  </span>
+                  <Chip tone={owed > 0 ? "due" : "good"}>
+                    {owed > 0
+                      ? `Đang nợ ${money(owed)}`
+                      : owed < 0
+                        ? `Trả trước ${money(-owed)}`
+                        : "Không nợ"}
+                  </Chip>
+                </p>
+                <p>{customer.address || "Chưa có địa chỉ"}</p>
+              </div>
+            )}
+        </Panel>
+
+        <fieldset className="flex min-w-0 flex-col gap-3 lg:row-span-2">
+          <legend className="sr-only">Hàng đặt</legend>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+            <h3 className="flex items-center gap-2 text-[0.9375rem] font-semibold">
+              <PackageIcon aria-hidden className="size-4.5 text-primary" />
+              Hàng đặt
+            </h3>
+            <span className="font-medium text-muted-foreground">{orderSummary(filled.lines)}</span>
+          </div>
+          {form.groups.map((g, i) => (
+            <ProductGroupCard
+              key={g.key}
+              group={g}
+              index={i}
+              customerId={form.customerId}
+              orderId={order?.id ?? null}
+              options={options}
+              removable={form.groups.length > 1}
+              onPatch={(patch) => setGroup(g.key, patch)}
+              onRefill={(patch) => refill(g.key, patch)}
+              onRemove={() => set({ groups: form.groups.filter((x) => x.key !== g.key) })}
+            />
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full border-dashed border-primary/40 bg-card/60 font-medium text-primary"
+            onClick={() => set({ groups: [...form.groups, blankGroup(form.groups.at(-1))] })}
+          >
+            <PlusIcon />
+            Thêm mã hàng
+          </Button>
+        </fieldset>
+
+        <Panel title="Thông tin đơn" icon={ClipboardListIcon}>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Ngày đặt" className={cn(!manyBranches(data) && "col-span-2")}>
               {(id) => (
                 <TextInput
                   id={id}
@@ -395,47 +442,43 @@ function OrderForm({
                 />
               )}
             </Field>
-          </div>
-
-          <fieldset className="flex min-w-0 flex-col gap-3">
-            <legend className="mb-1.5 text-sm font-medium">Hàng đặt</legend>
-            <p className="-mt-2 text-muted-foreground">
-              Chọn mã vải, rồi chọn màu và số cây. Tên vải và giá bán lấy theo Bảng thông tin vải,
-              giá vẫn sửa được cho từng khách. Bộ phận đặt hàng sẽ đối soát và đặt nhà cung cấp.
-            </p>
-            {form.groups.map((g, i) => (
-              <ProductGroupCard
-                key={g.key}
-                group={g}
-                index={i}
-                customerId={form.customerId}
-                orderId={order?.id ?? null}
-                options={options}
-                removable={form.groups.length > 1}
-                onPatch={(patch) => setGroup(g.key, patch)}
-                onRefill={(patch) => refill(g.key, patch)}
-                onRemove={() => set({ groups: form.groups.filter((x) => x.key !== g.key) })}
-              />
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              className="h-10 self-start"
-              onClick={() => set({ groups: [...form.groups, blankGroup(form.groups.at(-1))] })}
-            >
-              <PlusIcon />
-              Thêm mã hàng
-            </Button>
-          </fieldset>
-
-          <div className="grid grid-cols-2 gap-3">
             {manyBranches(data) && (
-              <Field label="Chi nhánh" hint="Chi nhánh nhận đơn này" className="col-span-2 sm:col-span-1">
+              <Field label="Chi nhánh">
                 {(id) => (
                   <BranchPicker
                     id={id}
                     value={form.branchId}
                     onChange={(branchId) => branchId !== null && set({ branchId })}
+                  />
+                )}
+              </Field>
+            )}
+            <Field
+              label="Trạng thái"
+              className="col-span-2"
+              hint={
+                canFinish
+                  ? undefined
+                  : "Hoàn thành thì đổi ở chi tiết đơn, để đính ảnh thanh toán."
+              }
+            >
+              {(id) => (
+                <StagePicker
+                  id={id}
+                  value={form.stage}
+                  onChange={(stage) => set({ stage })}
+                  hideDone={!canFinish}
+                />
+              )}
+            </Field>
+            {!ownOnly && (
+              <Field label="Người phụ trách" className="col-span-2">
+                {(id) => (
+                  <Picker
+                    id={id}
+                    value={form.staffId ?? 0}
+                    options={staffOptions(staff, form.staffId)}
+                    onChange={(v) => set({ staffId: v || null })}
                   />
                 )}
               </Field>
@@ -460,35 +503,6 @@ function OrderForm({
                 )}
               </Field>
             )}
-            <Field
-              label="Trạng thái"
-              hint={
-                canFinish
-                  ? undefined
-                  : "Muốn Hoàn thành đơn, đổi trạng thái ở chi tiết đơn để đính ảnh khách thanh toán."
-              }
-            >
-              {(id) => (
-                <StagePicker
-                  id={id}
-                  value={form.stage}
-                  onChange={(stage) => set({ stage })}
-                  hideDone={!canFinish}
-                />
-              )}
-            </Field>
-            {!ownOnly && (
-              <Field label="Người phụ trách">
-                {(id) => (
-                  <Picker
-                    id={id}
-                    value={form.staffId ?? 0}
-                    options={staffOptions(staff, form.staffId)}
-                    onChange={(v) => set({ staffId: v || null })}
-                  />
-                )}
-              </Field>
-            )}
           </div>
           <LabelPicker value={form.labels} onChange={(labels) => set({ labels })} />
           <Field label="Mô tả">
@@ -502,13 +516,23 @@ function OrderForm({
               />
             )}
           </Field>
-        </div>
+        </Panel>
       </div>
-      <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/50 p-4">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-card px-4 py-3">
         <p>
           {total !== null ? (
             <>
-              Tổng <b>{money(total)}</b>
+              <span className="block">
+                Tổng tiền <b className="text-base text-primary">{money(total)}</b>
+              </span>
+              {form.deposit > 0 && (
+                <span className="block">
+                  {total < form.deposit ? "Cọc dư" : "Còn phải thu"}{" "}
+                  <b className={total <= form.deposit ? "text-success" : "text-destructive"}>
+                    {money(Math.abs(total - form.deposit))}
+                  </b>
+                </span>
+              )}
             </>
           ) : (
             filled.lines.length > 0 && (

@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { PaletteIcon, TrashIcon, XIcon } from "lucide-react";
+import { Chip, Panel } from "@/components/app/panel";
 import { Field, MoneyInput, Picker, Swatch } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { colorHex } from "@/lib/colors";
 import { colorText } from "@/lib/fabrics";
-import { date, kg, num } from "@/lib/format";
-import { canOrder, findProduct, lastSale, lineStock, qtyNum, parseQty, UNIT_LABEL } from "@/lib/orders";
+import { date, kg, money, num } from "@/lib/format";
+import { canOrder, findProduct, lastSale, lineStock, orderTotal, qtyNum, parseQty, UNIT_LABEL } from "@/lib/orders";
 import { useData } from "@/lib/store";
 import type { Unit } from "@/lib/types";
 import { ColorDialog, type ColorTarget } from "./color-dialog";
-import { FABRIC_PRICE, type ColorRow, type Group } from "./lines";
+import { FABRIC_PRICE, linesOf, type ColorRow, type Group } from "./lines";
 import { ProductInput, type ProductOption } from "./product-input";
 
 const UNITS = (["roll", "kg", "m"] as const).map((value) => ({ value, label: UNIT_LABEL[value] }));
@@ -72,10 +73,12 @@ export function ProductGroupCard({
   const detail = product
     ? [product.fabric, product.width && `khổ ${product.width}`].filter(Boolean).join(", ")
     : "";
+  // Thành tiền của mã này, chỉ có khi đã đủ giá bán và số ký hoặc mét.
+  const sum = g.colors.length ? orderTotal({ lines: linesOf([g]) }) : null;
   const qty = g.colors.reduce((n, c) => n + (parseQty(c.qty) || 0), 0);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border p-3">
+    <Panel>
       <div className="flex items-end gap-2">
         <Field label={`Mã hàng ${index + 1}`} className="flex-1">
           {(id) => (
@@ -111,17 +114,14 @@ export function ProductGroupCard({
         )}
       </div>
       {typed && (
-        <p className="-mt-1 text-muted-foreground">
+        <div className="-mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
           {product ? (
             <>
-              {detail || "Bảng thông tin vải chưa ghi tên vải cho mã này"}
+              <span>{detail || "Bảng thông tin vải chưa ghi tên vải cho mã này"}</span>
               {stock?.rolls.length ? (
-                <>
-                  {". "}
-                  <span className="font-medium text-primary">
-                    Kho còn {stock.rolls.length} cây, {kg(stock.kg)}
-                  </span>
-                </>
+                <Chip tone="good">
+                  Kho còn {stock.rolls.length} cây, {kg(stock.kg)}
+                </Chip>
               ) : null}
             </>
           ) : (
@@ -131,24 +131,24 @@ export function ProductGroupCard({
                 : "Mã này chưa có trong Bảng thông tin vải nên chưa đặt được. Chọn mã trong danh sách, hoặc thêm vải vào bảng trước."}
             </span>
           )}
-        </p>
+        </div>
       )}
 
       {g.colors.length > 0 && (
-        <ul className="divide-y rounded-lg border">
+        <ul className="divide-y overflow-hidden rounded-lg ring-1 ring-border ring-inset">
           {g.colors.map((c) => (
             <li key={c.key} className="flex items-center gap-2 py-0.5 pr-1 pl-3">
               <Swatch hex={hexOf(c.name)} />
               <button
                 type="button"
                 onClick={pickColors}
-                className="min-w-0 flex-1 truncate py-2 text-left outline-none focus-visible:underline"
+                className="min-w-0 flex-1 truncate py-2 text-left font-medium outline-none focus-visible:underline"
               >
                 {colorText(data, product, c.name) || "Không ghi màu"}
               </button>
-              <span className="shrink-0 font-semibold">
+              <Chip className="shrink-0 text-sm">
                 {qtyNum(parseQty(c.qty) || 0)} {unit}
-              </span>
+              </Chip>
               <Button
                 type="button"
                 variant="ghost"
@@ -160,12 +160,12 @@ export function ProductGroupCard({
               </Button>
             </li>
           ))}
-          {g.colors.length > 1 && (
-            <li className="flex justify-between gap-3 bg-muted/50 px-3 py-1.5 text-muted-foreground">
-              <span>{g.colors.length} màu</span>
-              <span className="font-medium text-foreground">
-                {qtyNum(qty)} {unit}
+          {(g.colors.length > 1 || sum !== null) && (
+            <li className="flex flex-wrap justify-between gap-x-3 bg-muted px-3 py-2">
+              <span className="text-muted-foreground">
+                {g.colors.length} màu, {qtyNum(qty)} {unit}
               </span>
+              {sum !== null && <span className="font-semibold text-primary">{money(sum)}</span>}
             </li>
           )}
         </ul>
@@ -214,10 +214,10 @@ export function ProductGroupCard({
         </Field>
       </div>
       {listed ? (
-        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+        <p className="-mt-1 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span>
             {atListed
-              ? "Giá theo Bảng thông tin vải, sửa được nếu bán giá khác cho khách này."
+              ? "Đúng giá Bảng thông tin vải, sửa được cho riêng khách này."
               : `Giá trong Bảng thông tin vải: ${num(listed.price)} đ/${listed.per}`}
           </span>
           {!atListed && (
@@ -242,7 +242,7 @@ export function ProductGroupCard({
       )}
 
       {sale && (
-        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+        <p className="-mt-1.5 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span>
             {atSale
               ? "Lần trước khách này cũng mua giá này"
@@ -268,7 +268,7 @@ export function ProductGroupCard({
         onClose={() => setPicking(null)}
         onConfirm={(colors: ColorRow[]) => onRefill({ colors })}
       />
-    </div>
+    </Panel>
   );
 }
 

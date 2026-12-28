@@ -77,10 +77,16 @@ mỗi mục có quyền Sửa mở ra một nhóm bảng được ghi (`WRITES` 
 nhóm đó thì bị từ chối (403) và trình duyệt tải lại sổ. Đổi thông tin cơ sở cần quyền Sửa ở Cài đặt; nạp/xoá sổ mẫu,
 khôi phục và sửa tài liệu chỉ chủ xưởng.
 
+**Giá nhập, cước và lãi** chỉ chủ xưởng và kế toán thấy, theo vai trò (`seesCost` trong `lib/permissions.ts`) chứ không
+chỉnh được ở bảng quyền; mục Nhà cung cấp vì thế luôn là Không với Thủ kho và Bán hàng. Máy chủ xoá giá nhập, cước, chi phí
+khác và số tiền các phiếu chi trước khi gửi sổ cho hai vai trò này, rồi lấy lại số thật trong sổ khi họ lưu (`lib/costs.ts`):
+sửa, tách, gộp đơn hay nhận hàng về không làm mất giá kế toán đã chốt. Màu mới thêm vào đơn thì chờ kế toán chốt giá. Thủ
+kho nhập kho tay không có ô giá nhập, cây đó tính lãi theo giá ước tính.
+
 Giới hạn cần biết:
 
 - **Chặn xem chỉ ở giao diện**, trừ Tài liệu (máy chủ không gửi tài liệu và tệp khi mức là Không) và đơn đặt hàng khi bật
-  "chỉ thấy đơn của mình" (mục dưới). Phần còn lại của sổ vẫn được gửi nguyên cho mọi tài khoản đã đăng nhập, vì báo cáo,
+  "chỉ thấy đơn của mình" (mục dưới), và giá nhập, cước (ở trên). Phần còn lại của sổ vẫn được gửi nguyên cho mọi tài khoản đã đăng nhập, vì báo cáo,
   công nợ, tồn kho đều tính từ cùng một sổ trong trình duyệt.
 - **Chặn sửa theo bảng, không theo trang.** Ví dụ Tồn kho và Xuất kho cùng ghi bảng cây vải: người có quyền Sửa ở Xuất kho
   nhưng chỉ Xem ở Tồn kho thì giao diện không cho sửa cây ở trang Tồn kho, nhưng máy chủ không phân biệt được hai việc đó.
@@ -125,7 +131,7 @@ kiểu Chỉ giảm tiền). Nghiệp vụ là `createReturn` trong `lib/actions
 
 Mỗi đơn có một **người phụ trách** (cột `orders.staff_id`, `db/migrations/0004_order_staff.sql`). Người lên đơn mặc định
 là người phụ trách; chủ xưởng và các vai trò khác đổi được ở **Sửa đơn → Người phụ trách**, và lọc đơn theo người ở trang
-Đặt hàng. Đơn cũ và đơn mẫu (có trước khi có cột này) là "Chưa giao".
+Đặt hàng (ô lọc chỉ liệt kê nhân viên Bán hàng đang hoạt động và những ai đang phụ trách đơn). Đơn cũ và đơn mẫu (có trước khi có cột này) là "Chưa giao".
 
 **Nhân viên bán hàng chỉ thấy đơn của mình.** Chủ xưởng bật ở **Cài đặt → Đơn đặt hàng** (bảng `access_rules`, mặc định tắt).
 Khi bật, với tài khoản vai trò Bán hàng:
@@ -207,6 +213,19 @@ Cần biết:
 - API: `GET /api/fabrics/scan` → `{ ready }`; `POST /api/fabrics/scan` (multipart `image`) → `{ scan }`, không ghi
   gì vào sổ. Phần gọi kie.ai dùng chung với mục Lead nằm ở `lib/server/kie.ts`.
 
+## Tìm màu bằng ảnh
+
+Tài liệu → Bảng thông tin vải → **Tìm màu bằng ảnh**, có ở cả tab **Vải** và tab **Bảng màu** (`color-finder.tsx`, phép tính ở `lib/color-match.ts`):
+chụp hoặc chọn một ảnh vải, chạm vào chỗ cần tìm, xem các mã vải có màu giống nhất kèm mã màu, giá bán và số cây trong kho.
+
+- Màu đo ngay trong trình duyệt bằng cách lấy trung bình vùng quanh chỗ chạm. Không qua AI, không tốn credit, ảnh không gửi
+  đi đâu và không lưu lại. Ai xem được Bảng thông tin vải thì dùng được; kết quả không có giá nhập.
+- **Chọn giấy trắng** rồi chạm vào tờ giấy trong ảnh để chỉnh ánh sáng (`correctLight`): đèn vàng hoặc thiếu sáng làm màu
+  lệch nhiều nên bước này quyết định kết quả có đúng không.
+- Độ giống tính bằng `colorGap`: tới 10 là *Rất giống*, tới 20 là *Gần giống*, tới 30 là *Hơi khác*, quá nữa thì không hiện.
+- Chỉ so màu, không nhận ra loại vải. So với màu hiển thị đã lưu của từng mã vải, nên màu lưu sai thì gợi ý cũng sai.
+  Màu còn để xám mặc định thì bỏ qua.
+
 ## Lọc màu ở Tồn kho
 
 Ô **Mọi màu** cạnh ô tìm (`app/(app)/ton-kho/color-filter.tsx`) lọc theo cả nhóm màu ("Mọi màu trắng" gồm Trắng sữa,
@@ -274,7 +293,7 @@ vị vận chuyển chưa có thì gõ tên vào ô chọn rồi bấm Thêm nga
 
 ### Lợi nhuận tạm tính
 
-Trang **Báo cáo** (người xem được mục Nhà cung cấp) tính lãi của một tháng bằng `monthProfit` trong `lib/profit.ts`. Ô Lãi
+Trang **Báo cáo** (chủ xưởng, và kế toán khi xem được mục Nhà cung cấp) tính lãi của một tháng bằng `monthProfit` trong `lib/profit.ts`. Ô Lãi
 tạm tính ở Tổng quan và ô lãi trong chi tiết đơn dùng cùng cách tính:
 
 - **Theo đơn**: các đơn *đặt* trong tháng. Đơn đang chạy tính theo giá bán và số lượng trên đơn (đặt theo cây mà chưa cân

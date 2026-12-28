@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { LoaderCircleIcon, SparklesIcon, Trash2Icon, Undo2Icon, XIcon } from "lucide-react";
-import { useSeesFabricCost } from "@/components/app/access";
+import { useSeesCost } from "@/components/app/access";
 import {
   Confirm,
   Field,
@@ -219,7 +219,7 @@ function useUsageText(product: Product | null) {
 function FabricCard({ product: p }: { product: Product }) {
   const data = useData();
   const usage = useUsageText(p);
-  const seesCost = useSeesFabricCost();
+  const seesCost = useSeesCost();
   const fx = lastFxRate(data);
   const facts: [label: string, value: string, more?: string][] = [
     ["Khổ vải", p.width],
@@ -599,7 +599,7 @@ function FabricForm({
 }) {
   const data = useData();
   // Giá nhập gõ bằng tệ, có thể lẻ (10,5), nên giữ dạng chữ tới lúc lưu.
-  const seesCost = useSeesFabricCost();
+  const seesCost = useSeesCost();
   // Mở từ hộp thêm vải sang một mã đã có: gộp ngay kết quả AI vào thông tin đang có của mã này.
   const [start] = useState(() => {
     const before = product ? fabricInput(product) : blankFabric();

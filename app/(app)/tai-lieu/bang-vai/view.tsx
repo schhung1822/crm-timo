@@ -2,8 +2,8 @@
 
 import { useLayoutEffect, useMemo, useState } from "react";
 import { cn } from "cn";
-import { PlusIcon } from "lucide-react";
-import { useCanEdit, useSeesFabricCost } from "@/components/app/access";
+import { CameraIcon, PlusIcon } from "lucide-react";
+import { useCanEdit, useSeesCost } from "@/components/app/access";
 import { Empty, goldButton, PageTitle, SearchInput, Swatch } from "@/components/app/bits";
 import { PdfDownload, PdfNotice, PdfShare, usePdfFile } from "@/components/app/pdf-actions";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { qtyNum } from "@/lib/orders";
 import { useData } from "@/lib/store";
 import type { Product } from "@/lib/types";
 import { Crumbs } from "../crumbs";
+import { ColorFinder } from "./color-finder";
 import { FabricDialog, type FabricTarget } from "./fabric-dialog";
 import { PaletteTab } from "./palette";
 
@@ -30,13 +31,20 @@ let opened = 0;
 export function FabricsView() {
   const data = useData();
   const canEdit = useCanEdit()("colors");
-  const seesCost = useSeesFabricCost();
+  const seesCost = useSeesCost();
   // Đường dẫn kết thúc bằng #mau thì mở thẳng tab Bảng màu.
   const [tab, setTab] = useState(() => (location.hash === "#mau" ? "colors" : "fabrics"));
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<FabricTarget | null>(null);
+  const [finding, setFinding] = useState(false);
   // Next giữ lại trang cũ khi chuyển trang, nên tự đóng popup lúc rời đi.
-  useLayoutEffect(() => () => setTarget(null), []);
+  useLayoutEffect(
+    () => () => {
+      setTarget(null);
+      setFinding(false);
+    },
+    [],
+  );
 
   const rows = [...data.products]
     .sort((a, b) => a.code.localeCompare(b.code, "vi", { numeric: true }))
@@ -101,17 +109,27 @@ export function FabricsView() {
               label="Tìm theo mã, tên vải, thành phần hoặc màu"
               value={query}
               onChange={setQuery}
-              className="min-w-0 flex-1 sm:max-w-sm"
+              className="min-w-0 flex-1 max-sm:basis-full sm:max-w-sm"
             />
-            {canEdit && (
+            <div className="flex gap-2 max-sm:w-full sm:ml-auto">
               <Button
-                className={cn(goldButton, "ml-auto h-10")}
-                onClick={() => setTarget({ key: ++opened, id: null })}
+                variant="outline"
+                className="h-10 bg-card max-sm:flex-1"
+                onClick={() => setFinding(true)}
               >
-                <PlusIcon />
-                Thêm vải
+                <CameraIcon />
+                Tìm màu bằng ảnh
               </Button>
-            )}
+              {canEdit && (
+                <Button
+                  className={cn(goldButton, "h-10 max-sm:flex-1")}
+                  onClick={() => setTarget({ key: ++opened, id: null })}
+                >
+                  <PlusIcon />
+                  Thêm vải
+                </Button>
+              )}
+            </div>
           </div>
 
           {shown.length === 0 ? (
@@ -222,10 +240,18 @@ export function FabricsView() {
         </TabsContent>
 
         <TabsContent value="colors">
-          <PaletteTab />
+          <PaletteTab onFind={() => setFinding(true)} />
         </TabsContent>
       </Tabs>
 
+      <ColorFinder
+        open={finding}
+        onClose={() => setFinding(false)}
+        onFabric={(id) => {
+          setFinding(false);
+          setTarget({ key: ++opened, id });
+        }}
+      />
       <FabricDialog
         target={target}
         canEdit={canEdit}

@@ -21,9 +21,8 @@ import {
 } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { colorCode } from "@/lib/colors";
 import { orderCodeFinder } from "@/lib/fabrics";
-import { date, fold, matches } from "@/lib/format";
+import { date, matches } from "@/lib/format";
 import { addPhotos, PhotoDrafts, uploadPhotos } from "@/components/app/photo-gallery";
 import {
   addProof,
@@ -54,7 +53,6 @@ export function OrdersView() {
   const [view, setView] = useState<"board" | "table">("board");
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState(0);
-  const [paletteId, setPaletteId] = useState(0);
   // -1 = mọi người, 0 = chưa giao cho ai, còn lại là mã tài khoản
   const [staffFilter, setStaffFilter] = useState(-1);
   // 0 = mọi chi nhánh
@@ -133,16 +131,20 @@ export function OrdersView() {
   const detail = useLast(open);
   // Nhãn đang lọc có thể vừa bị xoá.
   const activeLabel = data.labels.some((l) => l.id === label) ? label : 0;
-  // Màu đang lọc có thể vừa bị xoá khỏi danh sách.
-  const wantedColor = data.palette.find((c) => c.id === paletteId);
-  // Người đang lọc: những ai có đơn, cộng tài khoản đang hoạt động.
+  // Lọc theo người: nhân viên Bán hàng đang hoạt động, cộng những ai đang phụ trách đơn.
   const staffIds = [
     ...new Set([
-      ...(staff ?? []).filter((s) => s.active).map((s) => s.id),
+      ...(staff ?? []).filter((s) => s.active && s.role === "sales").map((s) => s.id),
       ...data.orders.flatMap((o) => (o.staffId === null ? [] : [o.staffId])),
     ]),
   ];
-  const activeStaff = staffFilter > 0 && !staffIds.includes(staffFilter) ? -1 : staffFilter;
+  const hasUnassigned = data.orders.some((o) => o.staffId === null);
+  const byStaff = !ownOnly && (staffIds.length > 0 || hasUnassigned);
+  // Người đang lọc có thể vừa hết đơn, hoặc đơn chưa giao vừa được giao hết.
+  const activeStaff =
+    byStaff && (staffFilter === 0 ? hasUnassigned : staffIds.includes(staffFilter))
+      ? staffFilter
+      : -1;
   // Chi nhánh đang lọc có thể vừa bị xoá; chỉ có một chi nhánh thì không lọc.
   const byBranch = manyBranches(data);
   const activeBranch = byBranch && branchIdOf(data, branchFilter) === branchFilter ? branchFilter : 0;
@@ -152,7 +154,6 @@ export function OrdersView() {
       (!activeLabel || o.labels.includes(activeLabel)) &&
       (!activeBranch || orderBranch(data, o) === activeBranch) &&
       (activeStaff === -1 || (o.staffId ?? 0) === activeStaff) &&
-      (!wantedColor || o.lines.some((l) => fold(l.color) === fold(wantedColor.name))) &&
       matches(
         query,
         o.customer,
@@ -165,10 +166,8 @@ export function OrdersView() {
       ),
   );
 
-  const hasFilters = data.palette.length > 0 || data.labels.length > 0 || !ownOnly || byBranch;
-  const filtering = [!!wantedColor, !!activeLabel, activeStaff !== -1, !!activeBranch].filter(
-    Boolean,
-  ).length;
+  const hasFilters = data.labels.length > 0 || byStaff || byBranch;
+  const filtering = [!!activeLabel, activeStaff !== -1, !!activeBranch].filter(Boolean).length;
 
   // Bấm, chọn hay kéo thả đều phải xác nhận, để lỡ tay thì đơn không đổi trạng thái.
   const askMove = (id: number, to: Stage) => {
@@ -336,23 +335,6 @@ export function OrdersView() {
             className="min-w-0 flex-1 md:w-44 md:flex-none"
           />
         )}
-        {data.palette.length > 0 && (
-          <Picker
-            label="Lọc theo màu"
-            value={wantedColor ? wantedColor.id : 0}
-            onChange={setPaletteId}
-            options={[
-              { value: 0, label: "Mọi màu" },
-              ...[...data.palette]
-                .sort((a, b) => a.code - b.code)
-                .map((c) => ({
-                  value: c.id,
-                  label: `${colorCode(c)} ${c.name}`,
-                })),
-            ]}
-            className="min-w-0 flex-1 md:w-44 md:flex-none"
-          />
-        )}
         {data.labels.length > 0 && (
           <Picker
             label="Lọc theo nhãn"
@@ -365,14 +347,14 @@ export function OrdersView() {
             className="min-w-0 flex-1 md:w-44 md:flex-none"
           />
         )}
-        {!ownOnly && (
+        {byStaff && (
           <Picker
             label="Lọc theo người phụ trách"
             value={activeStaff}
             onChange={setStaffFilter}
             options={[
               { value: -1, label: "Mọi người" },
-              { value: 0, label: "Chưa giao" },
+              ...(hasUnassigned ? [{ value: 0, label: "Chưa giao" }] : []),
               ...staffIds.map((id) => ({
                 value: id,
                 label: staffName(staff, id) || "…",

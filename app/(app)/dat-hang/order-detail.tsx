@@ -5,20 +5,29 @@ import { Fragment, useMemo, useState } from "react";
 import { cn } from "cn";
 import {
   ArrowRightIcon,
+  CameraIcon,
   CopyIcon,
+  FlagIcon,
+  HistoryIcon,
+  LockIcon,
   Maximize2Icon,
+  PackageIcon,
   PackagePlusIcon,
   PencilIcon,
   SplitIcon,
+  StickyNoteIcon,
   Trash2Icon,
   TruckIcon,
   Undo2Icon,
+  WalletIcon,
+  WarehouseIcon,
 } from "lucide-react";
-import { Confirm, Field, goldButton } from "@/components/app/bits";
+import { Confirm, goldButton, Swatch } from "@/components/app/bits";
+import { canvas, Chip, KeyFigure, Panel, type Tone } from "@/components/app/panel";
 import { MentionInput, MentionText } from "@/components/app/mention-input";
 import { StagePicker } from "@/components/app/stage";
 import { DocumentDialog, type DocRef } from "@/components/app/documents";
-import { useCanEdit, useCanSee, useHasEdit } from "@/components/app/access";
+import { useCanEdit, useHasEdit, useSeesCost } from "@/components/app/access";
 import { PhotoGallery } from "@/components/app/photo-gallery";
 import { mentionable, mentionedIds } from "@/lib/mentions";
 import { orderBranchName } from "@/lib/places";
@@ -27,7 +36,8 @@ import { ReturnDialog } from "@/components/app/return-dialog";
 import { PaymentDialog } from "@/components/app/supplier-dialogs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle, usePhone } from "@/components/ui/dialog";
-import { orderLineColor } from "@/lib/fabrics";
+import { colorHex } from "@/lib/colors";
+import { colorText } from "@/lib/fabrics";
 import { date, kg, money, num, sumKg } from "@/lib/format";
 import {
   addProof,
@@ -35,6 +45,7 @@ import {
   awaitingPayment,
   commentOrder,
   deleteOrder,
+  findProduct,
   heldRolls,
   isWaiting,
   lineShipVnd,
@@ -43,6 +54,7 @@ import {
   orderLineTotal,
   orderPhotoIds,
   orderReady,
+  orderSummary,
   orderTotal,
   PAYER_LABEL,
   paymentProofs,
@@ -50,6 +62,7 @@ import {
   attachLogPhotos,
   qtyNum,
   removeLogPhoto,
+  shipGroups,
   slipDraftOf,
   baseNo,
   splitConflict,
@@ -78,7 +91,164 @@ function time(iso: string) {
 
 const figures = "grid grid-cols-[1fr_auto] gap-y-1.5 [&_dd]:text-right [&_dt]:text-muted-foreground";
 
+const BALANCE_INK: Record<Tone, string> = {
+  due: "text-destructive",
+  good: "text-success",
+  info: "text-primary",
+};
+
 const footButton = "h-10 max-md:h-12 max-md:min-w-0 max-md:flex-1 max-md:flex-col max-md:gap-0.5 max-md:text-xs";
+
+/** Hàng của đơn gom theo mã vải: mỗi mã một khối, bên trong là từng màu với số lượng, giá bán và thành tiền. */
+function OrderItems({ order }: { order: Order }) {
+  const data = useData();
+  return (
+    <ul className="flex flex-col gap-2">
+      {shipGroups(order.lines).map((g, at) => {
+        const product = findProduct(data, g.product);
+        return (
+          <li key={at} className="overflow-hidden rounded-lg bg-muted ring-1 ring-foreground/6 ring-inset">
+            <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+              <Chip className="shrink-0 bg-primary text-primary-foreground">
+                {g.product || "Chưa ghi mã"}
+              </Chip>
+              <span className="min-w-0 truncate text-muted-foreground">{product?.fabric}</span>
+            </div>
+            <ul className="mx-1 mb-1 divide-y rounded-md bg-card">
+              {g.lines.map((i) => {
+                const l = order.lines[i];
+                const sum = orderLineTotal(l);
+                const measured = l.unit !== l.per && l.actual > 0;
+                return (
+                  <li key={i} className="flex items-start justify-between gap-3 px-2.5 py-2">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <Swatch hex={colorHex(data, l.color)} className="mt-0.5 size-4.5" />
+                      <span className="min-w-0">
+                        <span className="font-semibold">
+                          {colorText(data, product, l.color) || "Không ghi màu"}
+                        </span>
+                        <span className="block text-muted-foreground">
+                          {[
+                            l.qty > 0 && `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}`,
+                            measured && `${qtyNum(l.actual)} ${l.per}`,
+                          ]
+                            .filter(Boolean)
+                            .join(", ")}
+                          {l.price > 0 && ` × ${num(l.price)} đ/${l.per}`}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      {sum !== null ? (
+                        <span className="font-semibold text-primary">{money(sum)}</span>
+                      ) : (
+                        <Chip tone="plain">
+                          {l.price > 0 ? `Chờ số ${l.per === "kg" ? "ký" : "mét"}` : "Chưa có giá"}
+                        </Chip>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Giá nhập và cước của từng dòng, giá tệ kèm số quy ra đồng. */
+function CostTable({ order: o }: { order: Order }) {
+  const data = useData();
+  const cell = (cny: number, vnd: number) =>
+    vnd > 0 ? (
+      <>
+        {num(vnd)}
+        {cny > 0 && <span className="block text-xs text-muted-foreground">¥{qtyNum(cny)}</span>}
+      </>
+    ) : (
+      <span className="text-muted-foreground">Chưa có</span>
+    );
+  return (
+    <table className="w-full [&_td]:py-1.5 [&_td]:align-top [&_td:not(:first-child)]:text-right [&_th]:pb-1 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-foreground [&_th:not(:first-child)]:text-right">
+      <thead>
+        <tr>
+          <th className="text-left">Hàng</th>
+          <th>Giá nhập (đ)</th>
+          <th>Cước (đ)</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-gold/30">
+        {o.lines.map((l, i) => (
+          <tr key={i}>
+            <td className="pr-2">
+              <span className="font-medium">{l.product}</span>{" "}
+              {colorText(data, findProduct(data, l.product), l.color)}
+            </td>
+            <td className="whitespace-nowrap">
+              {cell(l.costCny, l.costCny > 0 ? lineCostVnd(data, o, l) : l.cost)}
+            </td>
+            <td className="pl-3 whitespace-nowrap">
+              {l.shipCny > 0 ? cell(l.shipCny, lineShipVnd(data, o, l)) : "—"}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Khoản phải trả của đơn cho nhà cung cấp hoặc đơn vị vận chuyển. */
+function Payable({
+  name,
+  note,
+  label,
+  empty,
+  sums,
+}: {
+  name: string;
+  note: string;
+  label: string;
+  /** Ghi thay số tiền khi đơn chưa có giá */
+  empty: string;
+  sums: ReturnType<typeof orderPayable>;
+}) {
+  return (
+    <div className="border-t border-gold/30 pt-3">
+      <p className="mb-1.5">
+        <span className="font-semibold">{name}</span>{" "}
+        <span className="text-muted-foreground">({note})</span>
+      </p>
+      <dl className={figures}>
+        <dt>{label}</dt>
+        <dd>{sums.cost === null ? "Chờ số ký thực về" : sums.cost ? money(sums.cost) : empty}</dd>
+        <dt>Đã trả</dt>
+        <dd>
+          {money(sums.paid)}
+          {sums.byCustomer > 0 && (
+            <span className="block text-muted-foreground">
+              {[
+                sums.byShop > 0 && `xưởng ứng ${money(sums.byShop)}`,
+                `khách trả ${money(sums.byCustomer)}`,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </span>
+          )}
+        </dd>
+        {sums.left !== null && sums.cost !== 0 && (
+          <>
+            <dt>{sums.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
+            <dd className={cn("font-semibold", sums.left > 0 && "text-destructive")}>
+              {money(Math.abs(sums.left))}
+            </dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
 
 export function OrderDetail({
   order: o,
@@ -107,7 +277,8 @@ export function OrderDetail({
   const [supplying, setSupplying] = useState(false);
   const can = useCanEdit();
   const hasEdit = useHasEdit();
-  const sees = useCanSee();
+  // Giá nhập, cước và lãi: nhân viên bán hàng và thủ kho không thấy, máy chủ cũng không gửi cho họ.
+  const seesCosts = useSeesCost();
   const who = useOrderStaff()(o);
   const edit = can("orders");
   const [doc, setDoc] = useState<DocRef | null>(null);
@@ -157,8 +328,8 @@ export function OrderDetail({
   const payable = orderPayable(data, o);
   const carrier = data.suppliers.find((s) => s.id === o.carrierId);
   const freight = orderPayable(data, o, "shipping");
-  // Cách ra lãi tạm tính của đơn, cùng số với trang Báo cáo. Đứng riêng sau các ô phải trả, vì lãi đã trừ cả tiền vải
-  // lẫn cước, và đơn lấy hàng trong kho không có nhà cung cấp cũng có lãi. Chỉ người xem được giá nhập mới thấy.
+  // Cách ra lãi tạm tính của đơn, cùng số với trang Báo cáo. Đứng sau các khoản phải trả, vì lãi đã trừ cả tiền vải lẫn
+  // cước, và đơn lấy hàng trong kho không có nhà cung cấp cũng có lãi. Chỉ người xem được giá nhập mới thấy.
   const profitRows = (
     <>
       {o.fxRate > 0 && (
@@ -197,46 +368,42 @@ export function OrderDetail({
           <dd>{money(o.otherCost)}</dd>
         </>
       )}
-      {eco.profit !== null && (
-        <>
-          <dt>Lãi tạm tính</dt>
-          <dd className="font-semibold">
-            {money(eco.profit)}
-            {eco.margin !== null && (
-              <span className="ml-1 font-normal text-muted-foreground">
-                ({(eco.margin * 100).toFixed(1).replace(".", ",")}%)
-              </span>
-            )}
-            {(eco.estimated || eco.provisional || eco.assumed) && (
-              <span className="block font-normal text-muted-foreground">
-                {[
-                  eco.estimated && "số ký ước tính",
-                  eco.provisional && "tỷ giá chưa chốt",
-                  eco.assumed && "giá nhập ước tính",
-                ]
-                  .filter(Boolean)
-                  .join(", ")}
-              </span>
-            )}
-          </dd>
-        </>
-      )}
     </>
   );
   const branch = orderBranchName(data, o);
   const hasProfitRows = o.fxRate > 0 || o.otherCost > 0 || eco.profit !== null;
+  const hasCosts =
+    !!supplier || !!carrier || hasProfitRows || o.lines.some((l) => l.cost > 0 || l.shipCny > 0);
+  // Con số chính của đơn: đã xuất hàng thì là tiền hàng đã xuất, chưa thì là phần khách còn phải trả sau cọc.
+  const balance: { label: string; value: number; tone: Tone } | null = slips.length
+    ? {
+        label: returned > 0 ? "Tiền hàng sau khi trả" : "Đã xuất cho khách",
+        value: shipped - returned,
+        tone: o.stage === "done" ? "good" : "info",
+      }
+    : total === null
+      ? null
+      : {
+          // Đơn đã hoàn thành là khách đã trả đủ, nên không ghi "còn phải thu" nữa.
+          label: total < o.deposit ? "Cọc dư" : open ? "Còn phải thu" : "Tiền hàng sau khi trừ cọc",
+          value: Math.abs(total - o.deposit),
+          tone: open && total > o.deposit ? "due" : "good",
+        };
 
   return (
     <>
       <DialogHeader className="border-b p-4 pr-12 max-md:gap-1 max-md:px-3 max-md:pt-1 max-md:pb-2.5">
-        <DialogTitle className="text-lg font-semibold">{o.customer}</DialogTitle>
+        <DialogTitle className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-lg font-semibold">
+          {o.customer}
+          <Chip className="text-sm">{o.no}</Chip>
+        </DialogTitle>
         <DialogDescription>
-          {o.no}, đặt ngày {date(o.date)}
+          Đặt ngày {date(o.date)}
           {customer?.phone && (
             <>
               {", "}
               <a
-                className="underline underline-offset-3"
+                className="font-medium text-primary underline underline-offset-3"
                 href={`tel:${customer.phone.replace(/\s/g, "")}`}
               >
                 {customer.phone}
@@ -247,14 +414,19 @@ export function OrderDetail({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="grid min-h-0 items-start gap-5 overflow-y-auto overscroll-contain p-4 max-md:gap-3 max-md:p-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:gap-8">
+      <div
+        className={cn(
+          canvas,
+          "grid min-h-0 items-start gap-4 overflow-y-auto overscroll-contain p-4 max-md:gap-2.5 max-md:p-2.5 md:grid-cols-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]",
+        )}
+      >
         <div className="flex min-w-0 flex-col gap-3 md:sticky md:top-0">
           {phone ? (
             <button
               type="button"
               aria-label={`Xem phiếu đặt hàng ${o.no} đầy đủ`}
               onClick={() => setSlipOpen(true)}
-              className="relative block aspect-5/2 w-full overflow-hidden rounded-xl border bg-white text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="relative block aspect-5/2 w-full overflow-hidden rounded-xl bg-white text-left shadow-xs ring-1 ring-foreground/6 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <SlipThumb order={o} className="w-full" />
               <span className="absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-white via-white/85 to-transparent pt-8 pb-2">
@@ -266,7 +438,7 @@ export function OrderDetail({
             </button>
           ) : (
             <>
-              <div className="overflow-hidden rounded-xl border">
+              <div className="overflow-hidden rounded-xl bg-white shadow-xs ring-1 ring-foreground/6">
                 <OrderSlip order={o} />
               </div>
               <SlipActions order={o} />
@@ -274,25 +446,32 @@ export function OrderDetail({
           )}
         </div>
 
-        <div className="flex min-w-0 flex-col gap-3 md:gap-5">
-          <div className="flex flex-col gap-2 md:gap-3">
-            <Field label="Trạng thái">
-              {(id) => (
-                <StagePicker id={id} value={o.stage} onChange={onMove} disabled={!edit} />
+        <div className="flex min-w-0 flex-col gap-4 max-md:gap-2.5">
+          <Panel title="Trạng thái" icon={FlagIcon} aside={<LabelChips ids={o.labels} />}>
+            <div className={cn("grid gap-2", next && edit && "lg:grid-cols-2")}>
+              <StagePicker label="Trạng thái" value={o.stage} onChange={onMove} disabled={!edit} />
+              {next && edit && (
+                <Button className={cn("h-10", goldButton)} onClick={() => onMove(next.id)}>
+                  Chuyển sang {next.label}
+                  <ArrowRightIcon />
+                </Button>
               )}
-            </Field>
-            {next && edit && (
-              <Button className={cn("h-10", goldButton)} onClick={() => onMove(next.id)}>
-                Chuyển sang {next.label}
-                <ArrowRightIcon />
-              </Button>
-            )}
-            <LabelChips ids={o.labels} />
+            </div>
             {(branch || who) && (
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground md:flex-col md:gap-y-3">
-                {branch && <p>Chi nhánh: {branch}</p>}
-                {who && <p>Người phụ trách: {who}</p>}
-              </div>
+              <dl className="flex flex-wrap gap-x-6 gap-y-1 [&_dd]:font-medium [&_dt]:text-muted-foreground [&>div]:flex [&>div]:gap-1.5">
+                {branch && (
+                  <div>
+                    <dt>Chi nhánh</dt>
+                    <dd>{branch}</dd>
+                  </div>
+                )}
+                {who && (
+                  <div>
+                    <dt>Phụ trách</dt>
+                    <dd>{who}</dd>
+                  </div>
+                )}
+              </dl>
             )}
             {family.length > 0 && (
               <p className="text-muted-foreground">
@@ -303,7 +482,7 @@ export function OrderDetail({
                     <button
                       type="button"
                       onClick={() => onOpen(x.id)}
-                      className="rounded-sm font-medium text-foreground underline underline-offset-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className="rounded-sm font-medium text-primary underline underline-offset-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
                       {x.no}
                     </button>{" "}
@@ -320,34 +499,28 @@ export function OrderDetail({
                 Đã có ảnh xác minh thanh toán, xem ở Nhật ký bên dưới.
               </p>
             )}
-          </div>
+          </Panel>
 
           {wantsProof && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">Ảnh xác minh</h3>
-                <p className="text-muted-foreground max-md:hidden">
-                  Cho bước “{stageLabel(o.stage)}”, không bắt buộc. Chụp xong ảnh nằm ở Nhật ký bên dưới.
-                </p>
-              </div>
+            <Panel title="Ảnh xác minh" icon={CameraIcon}>
+              <p className="-mt-1.5 text-muted-foreground max-md:hidden">
+                Cho bước “{stageLabel(o.stage)}”, không bắt buộc. Chụp xong ảnh nằm ở Nhật ký bên dưới.
+              </p>
               <PhotoGallery
                 key={o.stage}
                 title={`${o.no}, ${stageLabel(o.stage)}`}
                 photos={[]}
                 onAdd={(d, ids) => addProof(d, o.id, o.stage, ids)}
               />
-            </section>
+            </Panel>
           )}
 
           {wantsPayment && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">Ảnh xác minh thanh toán</h3>
-                <p className="text-muted-foreground">
-                  Đơn hoàn thành từ trước khi có quy định này nên chưa có ảnh chuyển khoản hay biên nhận
-                  của khách.
-                </p>
-              </div>
+            <Panel title="Ảnh xác minh thanh toán" icon={CameraIcon}>
+              <p className="-mt-1.5 text-muted-foreground">
+                Đơn hoàn thành từ trước khi có quy định này nên chưa có ảnh chuyển khoản hay biên nhận
+                của khách.
+              </p>
               {edit && (
                 <PhotoGallery
                   title={`${o.no}, ảnh thanh toán`}
@@ -355,12 +528,11 @@ export function OrderDetail({
                   onAdd={(d, ids) => addProof(d, o.id, "done", ids)}
                 />
               )}
-            </section>
+            </Panel>
           )}
 
-          <section className="flex flex-col gap-3 rounded-xl border p-3">
-            <div>
-              <h3 className="font-semibold">Hàng trong kho</h3>
+          <Panel title="Hàng trong kho" icon={WarehouseIcon}>
+            <div className="-mt-1.5">
               <p className="text-muted-foreground">
                 {held.length > 0
                   ? `Đã về kho và đang giữ cho đơn này ${held.length} cây, ${kg(sumKg(held.map((r) => r.kg)))}.`
@@ -386,7 +558,7 @@ export function OrderDetail({
               )}
             </div>
             {slips.length > 0 && (
-              <ul className="divide-y border-y">
+              <ul className="divide-y rounded-lg bg-muted px-3">
                 {slips.map((s) => (
                   <li key={s.id}>
                     <button
@@ -397,7 +569,7 @@ export function OrderDetail({
                       <span>
                         Đã xuất phiếu {s.no}, {date(s.date)}
                       </span>
-                      <span className="font-medium">{money(s.total)}</span>
+                      <span className="font-semibold text-primary">{money(s.total)}</span>
                     </button>
                   </li>
                 ))}
@@ -463,213 +635,153 @@ export function OrderDetail({
                 )}
               </div>
             )}
-          </section>
+          </Panel>
 
-          <div>
-            {o.lines.length > 0 && (
-              <ul className="divide-y border-y">
-                {o.lines.map((l, i) => {
-                  const sum = orderLineTotal(l);
-                  return (
-                    <li key={i} className="flex justify-between gap-4 py-2.5">
-                      <span className="min-w-0">
-                        <span className="font-medium">
-                          {[l.product, orderLineColor(data, l)].filter(Boolean).join(", ")}
-                        </span>
-                        <span className="block text-muted-foreground">
-                          {[
-                            l.qty > 0 && `${qtyNum(l.qty)} ${UNIT_LABEL[l.unit]}`,
-                            l.unit !== l.per &&
-                              l.actual > 0 &&
-                              `thực về ${qtyNum(l.actual)} ${l.per}`,
-                            l.price > 0 && `bán ${num(l.price)} đ/${l.per}`,
-                            l.costCny > 0 &&
-                              `nhập ¥${qtyNum(l.costCny)}/${l.per} (${num(lineCostVnd(data, o, l))} đ)`,
-                            l.costCny === 0 && l.cost > 0 && `nhập ${num(l.cost)} đ/${l.per}`,
-                            l.shipCny > 0 &&
-                              `cước ¥${qtyNum(l.shipCny)}/${l.per} (${num(lineShipVnd(data, o, l))} đ)`,
-                          ]
-                            .filter(Boolean)
-                            .join(", ")}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-right">
-                        {sum !== null ? (
-                          money(sum)
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {l.price > 0
-                              ? `chờ số ${l.per === "kg" ? "ký" : "mét"}`
-                              : "chưa có giá"}
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  );
-                })}
-                {family.length > 0 && (
-                  <li className="py-2.5">
-                    <SplitLines order={o} className="not-first:mt-2" />
-                  </li>
-                )}
-              </ul>
-            )}
-            <dl className={cn(figures, "mt-3")}>
+          {(o.lines.length > 0 || family.length > 0) && (
+            <Panel
+              title="Sản phẩm"
+              icon={PackageIcon}
+              aside={<span className="font-medium text-muted-foreground">{orderSummary(o.lines)}</span>}
+            >
+              <OrderItems order={o} />
+              {family.length > 0 && (
+                <div className="rounded-lg border border-dashed px-3 py-2">
+                  <SplitLines order={o} className="not-first:mt-2" />
+                </div>
+              )}
+            </Panel>
+          )}
+
+          <Panel title="Thanh toán" icon={WalletIcon}>
+            <dl className={figures}>
               <dt>{slips.length ? "Tổng tiền tạm tính" : "Tổng tiền"}</dt>
-              <dd>{total === null ? "Chưa đủ số để tính" : money(total)}</dd>
+              <dd className="font-medium">
+                {total === null ? "Chưa đủ số để tính" : money(total)}
+              </dd>
               <dt>Đã cọc</dt>
-              <dd>{o.deposit > 0 ? money(o.deposit) : "Không cọc"}</dd>
-              {slips.length > 0 ? (
+              <dd className={cn("font-medium", o.deposit > 0 && "text-success")}>
+                {o.deposit > 0 ? money(o.deposit) : "Không cọc"}
+              </dd>
+              {returned > 0 && (
                 <>
                   <dt>Đã xuất cho khách</dt>
-                  <dd className={cn(!returned && "text-lg font-semibold")}>{money(shipped)}</dd>
-                  {returned > 0 && (
-                    <>
-                      <dt>Khách trả lại</dt>
-                      <dd>−{money(returned)}</dd>
-                      <dt>Tiền hàng sau khi trả</dt>
-                      <dd className="text-lg font-semibold">{money(shipped - returned)}</dd>
-                    </>
-                  )}
+                  <dd className="font-medium">{money(shipped)}</dd>
+                  <dt>Khách trả lại</dt>
+                  <dd className="font-medium text-warning">−{money(returned)}</dd>
                 </>
-              ) : (
-                total !== null && (
-                  <>
-                    <dt>{total < o.deposit ? "Cọc dư" : "Còn phải thu"}</dt>
-                    <dd className="text-lg font-semibold">{money(Math.abs(total - o.deposit))}</dd>
-                  </>
-                )
               )}
             </dl>
-            <p className="mt-2 text-muted-foreground">
-              {slips.length > 0
-                ? "Tiền hàng tính theo phiếu xuất, đã trừ lõi. Số khách còn nợ xem ở Công nợ."
-                : o.deposit > 0 && "Tiền cọc đã ghi vào công nợ của khách."}
-            </p>
-          </div>
+            {balance && <KeyFigure {...balance} value={money(balance.value)} />}
+            {(slips.length > 0 || o.deposit > 0) && (
+              <p className="text-xs text-muted-foreground">
+                {slips.length > 0
+                  ? "Tiền hàng tính theo phiếu xuất, đã trừ lõi. Số khách còn nợ xem ở Công nợ."
+                  : "Tiền cọc đã ghi vào công nợ của khách."}
+              </p>
+            )}
+          </Panel>
 
-          {!supplier && can("suppliers") && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">Nhà cung cấp</h3>
-                <p className="text-muted-foreground">
-                  Chưa chọn. Điền khi xác nhận đơn với nhà cung cấp: giá nhập và cước vận chuyển bằng
-                  tệ, tỷ giá.
-                </p>
-              </div>
-              <Button variant="outline" className="h-10 self-start" onClick={() => setSupplying(true)}>
-                Chốt giá nhập, cước và tỷ giá
-              </Button>
-            </section>
-          )}
-          {supplier && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">{supplier.name}</h3>
-                <p className="text-muted-foreground">
-                  Nhà cung cấp, {PAYER_LABEL[o.payer].toLowerCase()}
-                </p>
-              </div>
-              <dl className={figures}>
-                <dt>Tiền vải nhập</dt>
-                <dd>
-                  {payable.cost === null
-                    ? "Chờ số ký thực về"
-                    : payable.cost
-                      ? money(payable.cost)
-                      : "Chưa ghi giá nhập"}
-                </dd>
-                <dt>Đã trả</dt>
-                <dd>
-                  {money(payable.paid)}
-                  {payable.paid > 0 && (
-                    <span className="block text-muted-foreground">
-                      {[
-                        payable.byShop > 0 && `xưởng ứng ${money(payable.byShop)}`,
-                        payable.byCustomer > 0 && `khách trả ${money(payable.byCustomer)}`,
-                      ]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </span>
-                  )}
-                </dd>
-                {payable.left !== null && payable.cost !== 0 && (
-                  <>
-                    <dt>{payable.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
-                    <dd className="font-semibold">{money(Math.abs(payable.left))}</dd>
-                  </>
-                )}
-              </dl>
+          {seesCosts && (hasCosts || can("suppliers")) && (
+            <Panel
+              title="Giá vốn và lãi"
+              icon={LockIcon}
+              tone="private"
+              aside={<span className="text-xs text-warning">Chỉ quản lý và kế toán thấy</span>}
+            >
+              {o.lines.some((l) => l.cost > 0 || l.costCny > 0 || l.shipCny > 0) && (
+                <CostTable order={o} />
+              )}
+              {supplier ? (
+                <Payable
+                  name={supplier.name}
+                  note={`Nhà cung cấp, ${PAYER_LABEL[o.payer].toLowerCase()}`}
+                  label="Tiền vải nhập"
+                  empty="Chưa ghi giá nhập"
+                  sums={payable}
+                />
+              ) : (
+                can("suppliers") && (
+                  <p className="text-muted-foreground">
+                    Chưa chọn nhà cung cấp. Điền khi xác nhận đơn với nhà cung cấp: giá nhập và cước
+                    vận chuyển bằng tệ, tỷ giá.
+                  </p>
+                )
+              )}
+              {carrier && (
+                <Payable
+                  name={carrier.name}
+                  note="Đơn vị vận chuyển"
+                  label="Cước vận chuyển"
+                  empty="Chưa ghi cước"
+                  sums={freight}
+                />
+              )}
+              {hasProfitRows && <dl className={cn(figures, "border-t border-gold/30 pt-3")}>{profitRows}</dl>}
+              {eco.profit !== null && (
+                <KeyFigure
+                  label="Lãi tạm tính"
+                  tone={eco.profit < 0 ? "due" : "good"}
+                  value={
+                    <>
+                      {money(eco.profit)}
+                      {eco.margin !== null && (
+                        <span className="ml-1.5 text-sm font-medium">
+                          {(eco.margin * 100).toFixed(1).replace(".", ",")}%
+                        </span>
+                      )}
+                    </>
+                  }
+                  note={[
+                    eco.estimated && "số ký ước tính",
+                    eco.provisional && "tỷ giá chưa chốt",
+                    eco.assumed && "giá nhập ước tính",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                />
+              )}
               {can("suppliers") && (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="outline"
-                    className="h-10"
-                    onClick={() => setPaying("fabric")}
+                    className="h-10 bg-card"
+                    onClick={() => setSupplying(true)}
                   >
-                    Trả tiền nhà cung cấp
+                    {supplier ? "Sửa giá nhập, cước, tỷ giá" : "Chốt giá nhập, cước và tỷ giá"}
                   </Button>
-                  <Button variant="ghost" className="h-10" onClick={() => setSupplying(true)}>
-                    Sửa giá nhập, cước, tỷ giá
-                  </Button>
+                  {supplier && (
+                    <Button
+                      variant="outline"
+                      className="h-10 bg-card"
+                      onClick={() => setPaying("fabric")}
+                    >
+                      Trả tiền nhà cung cấp
+                    </Button>
+                  )}
+                  {carrier && (
+                    <Button
+                      variant="outline"
+                      className="h-10 bg-card"
+                      onClick={() => setPaying("shipping")}
+                    >
+                      Trả cước vận chuyển
+                    </Button>
+                  )}
                 </div>
               )}
-            </section>
-          )}
-          {carrier && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">{carrier.name}</h3>
-                <p className="text-muted-foreground">Đơn vị vận chuyển</p>
-              </div>
-              <dl className={figures}>
-                <dt>Cước vận chuyển</dt>
-                <dd>
-                  {freight.cost === null
-                    ? "Chờ số ký thực về"
-                    : freight.cost
-                      ? money(freight.cost)
-                      : "Chưa ghi cước"}
-                </dd>
-                <dt>Đã trả</dt>
-                <dd>{money(freight.paid)}</dd>
-                {freight.left !== null && freight.cost !== 0 && (
-                  <>
-                    <dt>{freight.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
-                    <dd className="font-semibold">{money(Math.abs(freight.left))}</dd>
-                  </>
-                )}
-              </dl>
-              {can("suppliers") && (
-                <Button
-                  variant="outline"
-                  className="h-10 self-start"
-                  onClick={() => setPaying("shipping")}
-                >
-                  Trả cước vận chuyển
-                </Button>
-              )}
-            </section>
-          )}
-          {sees("suppliers") && hasProfitRows && (
-            <section className="flex flex-col gap-3 rounded-xl border p-3">
-              <div>
-                <h3 className="font-semibold">Tỷ giá và lãi của đơn</h3>
-                <p className="text-muted-foreground">
-                  Lãi là doanh thu trừ tiền vải, cước vận chuyển và chi phí khác.
-                </p>
-              </div>
-              <dl className={figures}>{profitRows}</dl>
-            </section>
+            </Panel>
           )}
 
-          {o.note && <p className="whitespace-pre-wrap">{o.note}</p>}
+          {o.note && (
+            <Panel title="Mô tả" icon={StickyNoteIcon}>
+              <p className="whitespace-pre-wrap">{o.note}</p>
+            </Panel>
+          )}
 
-          <section>
-            <h3 className="mb-2 font-semibold">Nhật ký</h3>
+          <Panel title="Nhật ký" icon={HistoryIcon}>
             {edit && (
               <form
-                className="mb-3 flex gap-2"
+                className="flex gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
                   const mentions = mentionedIds(text, taggable);
@@ -701,7 +813,7 @@ export function OrderDetail({
               </form>
             )}
             {edit && (
-              <div className="mb-3">
+              <div>
                 <p className="mb-1.5 text-muted-foreground">
                   Đính kèm ảnh vào nhật ký: phiếu giấy, tin nhắn của khách, ảnh hàng.
                 </p>
@@ -713,9 +825,9 @@ export function OrderDetail({
                 />
               </div>
             )}
-            <ol className="flex flex-col gap-2">
+            <ol className="flex flex-col divide-y">
               {o.log.toReversed().map((x, i) => (
-                <li key={o.log.length - i} className="flex gap-3">
+                <li key={o.log.length - i} className="flex gap-3 py-2 last:pb-0">
                   <time dateTime={x.at} className="w-24 shrink-0 text-muted-foreground">
                     {time(x.at)}
                   </time>
@@ -755,22 +867,33 @@ export function OrderDetail({
                 </li>
               ))}
             </ol>
-          </section>
+          </Panel>
         </div>
       </div>
 
       {/* Nằm ngoài vùng cuộn nên luôn thấy. Điện thoại: một hàng nút đều nhau, biểu tượng trên chữ ngắn. */}
       {edit && (
-        <div className="flex shrink-0 gap-2 border-t bg-muted/50 p-3 max-md:gap-1.5 max-md:px-2 max-md:py-1.5 md:justify-end md:px-4">
+        <div className="flex shrink-0 gap-2 items-center border-t bg-card p-3 max-md:gap-1.5 max-md:px-2 max-md:py-1.5 md:justify-end md:px-4">
           <Button
             variant="destructive"
-            className={cn(footButton, "max-md:order-last md:mr-auto")}
+            className={cn(footButton, "max-md:order-last")}
             aria-label="Xoá đơn"
             onClick={() => setAsking(true)}
           >
             <Trash2Icon />
             {phone ? "Xoá" : "Xoá đơn"}
           </Button>
+          <p className="mx-3 mr-auto min-w-0 max-md:hidden">
+            <span className="block">
+              Tổng tiền <b>{total === null ? "chưa đủ số" : money(total)}</b>
+            </span>
+            {balance && (
+              <span className="block max-lg:hidden">
+                {balance.label}{" "}
+                <b className={BALANCE_INK[balance.tone]}>{money(balance.value)}</b>
+              </span>
+            )}
+          </p>
           <Button
             variant="outline"
             className={footButton}
@@ -791,7 +914,7 @@ export function OrderDetail({
               {phone ? "Tách" : "Tách đơn"}
             </Button>
           )}
-          <Button variant="outline" className={footButton} aria-label="Sửa đơn" onClick={onEdit}>
+          <Button className={footButton} aria-label="Sửa đơn" onClick={onEdit}>
             <PencilIcon />
             {phone ? "Sửa" : "Sửa đơn"}
           </Button>

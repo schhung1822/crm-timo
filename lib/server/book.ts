@@ -2,8 +2,9 @@
 import type { PoolClient } from "pg";
 import { COLLECTIONS, type Change, type Commit } from "../sync";
 import { canRead, type Reader } from "../docs";
-import { onlyMerged, ORDER_LINKED, seesFabricCost } from "../permissions";
-import type { Data, Doc, Order, Product, Settings } from "../types";
+import { hideCosts, restoreCosts, type SavedCosts } from "../costs";
+import { onlyMerged, ORDER_LINKED, seesCost } from "../permissions";
+import type { Data, Doc, Order, Settings } from "../types";
 import { HttpError, pool, q, transaction } from "./db";
 
 /**
@@ -622,6 +623,46 @@ export async function mergeOnlyTables(
   return out;
 }
 
+/**
+ * Lần lưu của người không được xem giá nhập (xem lib/costs.ts): điền lại số thật vào `commit` trước khi kiểm tra quyền
+ * và ghi. Sổ đổi trong lúc này thì `commitBook` từ chối vì sai phiên bản, nên số lấy ra luôn khớp với sổ được ghi.
+ */
+export async function restoreHidden({ tables }: Commit): Promise<void> {
+  const rows = (k: keyof Commit["tables"]) => (tables[k]?.upsert ?? []) as Row[];
+  const ids = (list: unknown[]) => [...new Set(list.filter(isInt))] as number[];
+  const touched = rows("orders");
+  if (!touched.length && !rows("rolls").length && !rows("payments").length) return;
+  const db = await pool().connect();
+  try {
+    const gone = await missingCols(db);
+    const read = async <K extends keyof SavedCosts>(key: K, wanted: number[]) =>
+      (wanted.length
+        ? await readTable(db, TABLES.find((t) => t.key === key)!, wanted)
+        : []) as unknown as SavedCosts[K];
+    // Đơn tách lấy giá của đơn cùng nhóm, nên đọc cả nhóm.
+    const near = ids([
+      ...touched.flatMap((o) => [o.id, o.splitFrom]),
+      ...(tables.orders?.remove ?? []),
+      ...rows("rolls").map((r) => r.orderId),
+    ]);
+    const kin =
+      near.length && !gone.has("orders.split_from")
+        ? (await db.query("SELECT id FROM orders WHERE split_from = ANY($1::int[])", [near])).rows
+        : [];
+    const slips = await read("slips", ids(rows("returns").map((r) => r.slipId)));
+    const sold = slips.flatMap((s) => s.lines.flatMap((l) => l.rolls.map((r) => r.rollId)));
+    restoreCosts(tables, {
+      orders: await read("orders", ids([...near, ...kin.map((r: Row) => r.id)])),
+      rolls: await read("rolls", ids([...rows("rolls").map((r) => r.id), ...sold])),
+      payments: await read("payments", ids(rows("payments").map((p) => p.id))),
+      products: await read("products", ids(rows("rolls").map((r) => r.productId))),
+      slips,
+    });
+  } finally {
+    db.release();
+  }
+}
+
 /** Phiên bản hiện tại của sổ; 0 nếu chưa có sổ nào. */
 export async function currentRev(): Promise<number> {
   const { rows } = await pool().query("SELECT rev FROM app_state");
@@ -668,12 +709,8 @@ export async function loadBook(
       }
       data.docs = docs ? (data.docs as Doc[]).filter((doc) => canRead(doc, reader)) : [];
       if (staffId !== null) data.orders = (data.orders as Order[]).filter((o) => o.staffId === staffId);
-      // Giá nhập tệ và nhà cung cấp của mã vải không rời máy chủ với vai trò không được xem.
-      if (!seesFabricCost(role))
-        for (const p of data.products as Product[]) {
-          p.costCny = 0;
-          p.supplierId = null;
-        }
+      // Giá nhập, cước và các khoản đã chi không rời máy chủ với vai trò không được xem.
+      if (!seesCost(role)) hideCosts(data as Data);
       return { rev: state.rev as number, data: data as Data };
     },
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",

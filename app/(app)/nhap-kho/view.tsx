@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Field, goldButton, MoneyInput, PageTitle, Picker, TextInput } from "@/components/app/bits";
-import { useCanEdit } from "@/components/app/access";
+import { useCanEdit, useSeesCost } from "@/components/app/access";
 import { ColorEditDialog, type ColorEditTarget } from "@/components/app/color-edit";
 import { ColorLabel, ColorPicker } from "@/components/app/color-picker";
 import { KgEntry, type KgDraft } from "@/components/app/kg-entry";
@@ -59,6 +59,7 @@ export function ImportView() {
   const [warehouseId, setWarehouseId] = useWarehouseChoice();
   const byWarehouse = manyWarehouses(data);
   const canEditColors = useCanEdit()("colors");
+  const seesCost = useSeesCost();
   const [editing, setEditing] = useState<(ColorEditTarget & { line: number }) | null>(null);
 
   // Mở từ nút "Nhập thêm mã này": chọn sẵn mã, kể cả khi trang đang được giữ lại.
@@ -222,7 +223,7 @@ export function ImportView() {
                           );
                         }}
                       </Field>
-                      <div className="grid grid-cols-2 gap-3 max-sm:order-last max-sm:col-span-2">
+                      <div className={cn("grid gap-3 max-sm:order-last max-sm:col-span-2", seesCost && "grid-cols-2")}>
                         <Field label="Mẻ nhuộm">
                           {(id) => (
                             <TextInput
@@ -232,15 +233,17 @@ export function ImportView() {
                             />
                           )}
                         </Field>
-                        <Field label="Giá nhập (đ/kg)">
-                          {(id) => (
-                            <MoneyInput
-                              id={id}
-                              value={l.cost}
-                              onChange={(cost) => patch(l.key, { cost })}
-                            />
-                          )}
-                        </Field>
+                        {seesCost && (
+                          <Field label="Giá nhập (đ/kg)">
+                            {(id) => (
+                              <MoneyInput
+                                id={id}
+                                value={l.cost}
+                                onChange={(cost) => patch(l.key, { cost })}
+                              />
+                            )}
+                          </Field>
+                        )}
                       </div>
                       <Button
                         type="button"

@@ -11,6 +11,7 @@ import {
   mergeOnlyTables,
   parseCommit,
   replacesBook,
+  restoreHidden,
 } from "@/lib/server/book";
 import { HttpError } from "@/lib/server/db";
 import { foreignDocChange } from "@/lib/server/docs";
@@ -18,7 +19,7 @@ import { fail, json, readJson } from "@/lib/server/http";
 import { mergeHeads, notifyOrders, orderHeads, unreadCount } from "@/lib/server/notify";
 import { orderStaff, receiptOrders } from "@/lib/server/rules";
 import type { SessionUser } from "@/lib/account";
-import { forbiddenChange, rollChanges, seesFabricCost } from "@/lib/permissions";
+import { forbiddenChange, rollChanges, seesCost } from "@/lib/permissions";
 import type { Collection, Commit } from "@/lib/sync";
 
 type Entity = { id: number; staffId?: unknown; orderId?: unknown };
@@ -120,6 +121,8 @@ export async function POST(req: Request) {
         "Thay cả sổ (xoá hết, nạp dữ liệu mẫu, khôi phục) cần chủ xưởng nhập lại mật khẩu ở Cài đặt → Dữ liệu, để máy chủ giữ lại một bản sao của sổ đang có. Nếu sổ vừa được sửa từ nơi khác thì hãy làm lại từ đầu.",
         { code: "confirm" },
       );
+    // Người không được xem giá nhập nhận về số 0: lấy lại số thật trước khi so sánh, kiểm quyền và ghi.
+    if (commit.base > 0 && !seesCost(user.role)) await restoreHidden(commit);
     const merged = commit.base > 0 ? await mergedOrders(commit) : new Map<number, number>();
     if (user.role !== "owner") {
       // Tạo sổ lần đầu (đưa dữ liệu mẫu hoặc sổ cũ trong trình duyệt lên) là việc của chủ xưởng.
@@ -166,7 +169,7 @@ export async function POST(req: Request) {
           .then((heads) => mergeHeads(heads, merged, orders))
           .catch(() => null)
       : null;
-    const rev = await commitBook(commit, { keepFabricCost: !seesFabricCost(user.role) });
+    const rev = await commitBook(commit, { keepFabricCost: !seesCost(user.role) });
     // Gửi sau khi đã trả lời, để việc lưu sổ không phải chờ dịch vụ thông báo đẩy.
     if (before) after(() => notifyOrders(user, before, orders));
     return json({ rev });

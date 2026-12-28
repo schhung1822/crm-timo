@@ -46,12 +46,12 @@ export type Product = {
   per: "kg" | "m";
   /**
    * Giá nhập bằng tệ (¥) cho mỗi ký hoặc mét, cùng cách tính với giá bán (`per`); 0 = chưa ghi.
-   * Chỉ quản lý và kế toán được xem (`seesFabricCost`): vai trò khác luôn nhận về 0.
+   * Chỉ quản lý và kế toán được xem (`seesCost`): vai trò khác luôn nhận về 0.
    */
   costCny: number;
   /**
    * Nhà cung cấp thường nhập mã vải này; null = chưa chọn. Cũng chỉ quản lý và kế toán được xem
-   * (`seesFabricCost`): vai trò khác luôn nhận về null.
+   * (`seesCost`): vai trò khác luôn nhận về null.
    */
   supplierId: number | null;
   /** Lịch sử giá bán tham khảo, lần cũ trước, lần mới sau; lần cuối khớp với `price` và `per` */
