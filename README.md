@@ -282,8 +282,12 @@ Kế toán và quản trị viên chốt giá nhập ở **Đặt hàng → chi 
 mục** Đặt hàng và Nhà cung cấp (trang chỉ được xem thì không ghi được gì): Kế toán mặc định chỉ Xem mục Đặt hàng, muốn
 kế toán tự chốt giá thì chủ xưởng bật Sửa ở Đặt hàng cho vai trò này trong Tài khoản → Phân quyền. Nhà cung cấp hoặc đơn
 vị vận chuyển chưa có thì gõ tên vào ô chọn rồi bấm Thêm ngay trong hộp. Giá nhập và cước vận chuyển đều nhập bằng
-**tệ (¥)**:
+**tệ (¥)**. Mỗi màu hiện luôn *vốn* bằng đồng (giá nhập + cước, chưa gồm chi phí khác), tô đỏ khi cao hơn giá bán; mã có
+nhiều màu cùng giá thì ghi một màu rồi bấm *Điền … cho màu còn trống*:
 
+- *Đối soát*: chi tiết đơn, hộp Chốt giá nhập và sổ nợ của từng bên hiện thành tiền bằng tệ = số ký (hoặc mét) tính tiền
+  × giá tệ, làm tròn 2 số lẻ từng dòng (`lineCny`, `orderCny`). Còn dòng chưa có giá tệ hoặc chưa có số ký thực về thì
+  không hiện tổng tệ. Phiếu chi vẫn ghi bằng đồng, phần đã trả đổi ra tệ theo tỷ giá đơn nên có dấu ≈.
 - *Giá nhập* ghi cho từng dòng (từng màu) của đơn, như trước.
 - *Cước vận chuyển* ghi một giá cho **mỗi mã vải** của đơn, tính trên ký hoặc mét (cùng đơn vị với giá nhập); các màu
   của cùng mã dùng chung giá đó (cột `order_lines.ship_cny`). Thêm màu mới cho mã đã có cước thì màu mới nhận luôn cước

@@ -1,7 +1,7 @@
 import { docNo, need, nextId } from "./actions";
 import { orderLineFull } from "./fabrics";
 import { fold } from "./format";
-import { orderCost, orderShipping, partyKind, PAYER_LABEL } from "./orders";
+import { orderCny, orderCost, orderFx, orderShipping, partyKind, PAYER_LABEL } from "./orders";
 import { METHOD_LABEL } from "./queries";
 import type { Data, Order, PartyKind, Payment, Supplier } from "./types";
 
@@ -112,6 +112,8 @@ export type SupplierEntry = {
   date: string;
   /** Dương = nợ thêm, âm = đã trả */
   delta: number;
+  /** Tiền tệ của đơn, để đối soát; null với lần trả tiền và đơn chưa đủ giá tệ */
+  cny: number | null;
   balance: number;
   detail: string;
   /** Đơn có giá nhập (hoặc cước) nhưng chưa đủ số ký để tính tiền */
@@ -134,6 +136,7 @@ export function supplierLedger(d: Data, supplier: Supplier): SupplierEntry[] {
           no: o.no,
           date: o.date,
           delta: cost ?? 0,
+          cny: orderCny(o, supplier.kind),
           pending: cost === null,
           detail: join(o.customer, ...o.lines.map((l) => orderLineFull(d, l))),
         };
@@ -146,6 +149,7 @@ export function supplierLedger(d: Data, supplier: Supplier): SupplierEntry[] {
         no: p.no,
         date: p.date,
         delta: -p.amount,
+        cny: null,
         pending: false,
         detail: join(
           // Cước luôn do xưởng trả, không cần ghi ai bỏ tiền.
@@ -171,6 +175,10 @@ export function supplierSummary(d: Data, supplier: Supplier) {
     orders: orders.length,
     /** Tiền vải đã đặt, hoặc cước đã phát sinh với đơn vị vận chuyển */
     bought: orders.reduce((n, e) => n + e.delta, 0),
+    /** Cùng khoản trên bằng tệ; null khi có đơn phát sinh nợ mà chưa đủ giá tệ, để không ra số thiếu */
+    boughtCny: orders.some((e) => e.delta > 0 && e.cny === null)
+      ? null
+      : Math.round(orders.reduce((n, e) => n + (e.cny ?? 0), 0) * 100) / 100,
     paid: sum(mine),
     /** Phần xưởng đã bỏ tiền ra trả */
     advanced: sum(mine.filter((p) => p.source === "shop")),
@@ -189,7 +197,8 @@ export function payable(d: Data, kind: PartyKind) {
 
 /**
  * Khoản phải trả của một đơn theo loại: tiền vải cho nhà cung cấp (mặc định) hoặc cước cho đơn vị vận chuyển.
- * Gồm số phải trả, đã trả và ai trả.
+ * Gồm số phải trả, đã trả và ai trả. `cny` là số phải trả bằng tệ, để đối soát; phiếu chi ghi bằng đồng nên phần đã trả
+ * (`paidCny`) quy ra tệ theo tỷ giá của đơn, chỉ là số gần đúng.
  */
 export function orderPayable(d: Data, order: Order, kind: PartyKind = "fabric") {
   const mine = d.payments.filter(
@@ -197,11 +206,23 @@ export function orderPayable(d: Data, order: Order, kind: PartyKind = "fabric") 
   );
   const sum = (list: Payment[]) => list.reduce((n, p) => n + p.amount, 0);
   const cost = owedBy(d, order, kind);
+  const paid = sum(mine);
+  const cny = cost === null ? null : orderCny(order, kind);
+  const fx = orderFx(d, order);
+  const paidCny = cny === null || fx <= 0 ? null : Math.round((paid / fx) * 100) / 100;
   return {
     cost,
-    paid: sum(mine),
+    paid,
+    cny,
+    paidCny,
+    leftCny:
+      cny === null || paidCny === null
+        ? null
+        : cost === paid
+          ? 0
+          : Math.round((cny - paidCny) * 100) / 100,
     byShop: sum(mine.filter((p) => p.source === "shop")),
     byCustomer: sum(mine.filter((p) => p.source === "customer")),
-    left: cost === null ? null : cost - sum(mine),
+    left: cost === null ? null : cost - paid,
   };
 }

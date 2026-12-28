@@ -143,6 +143,30 @@ export function orderCost(o: Pick<Order, "lines">) {
   return sum;
 }
 
+export const cnyMoney = (n: number) => `¥${qtyNum(n)}`;
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+
+/** Thành tiền bằng tệ của một dòng: số ký (hoặc mét) × giá tệ; null khi chưa có giá tệ hoặc chưa đủ số ký. */
+export function lineCny(l: OrderLine, kind: PartyKind) {
+  const unit = kind === "shipping" ? l.shipCny : l.costCny;
+  const amount = billed(l);
+  return unit > 0 && amount ? cents(amount * unit) : null;
+}
+
+/**
+ * Tổng tiền tệ của đơn với nhà cung cấp hoặc đơn vị vận chuyển, để đối soát với bảng kê của họ. null khi chưa có đủ:
+ * chưa ghi giá tệ, chưa có số ký thực về, hoặc có dòng cũ chỉ ghi giá nhập bằng đồng.
+ */
+export function orderCny(o: Pick<Order, "lines">, kind: PartyKind) {
+  const priced = o.lines.filter((l) =>
+    kind === "shipping" ? l.shipCny > 0 : l.costCny > 0 || l.cost > 0,
+  );
+  const sums = priced.map((l) => lineCny(l, kind));
+  if (!sums.length || sums.some((x) => x === null)) return null;
+  return cents(sums.reduce<number>((n, x) => n + x!, 0));
+}
+
 /** Cước vận chuyển một ký hoặc mét bằng đồng: cước tệ × tỷ giá của đơn, làm tròn đến đồng; 0 = không có cước. */
 export const lineShipVnd = (d: Data, o: Pick<Order, "fxRate">, l: Pick<OrderLine, "shipCny">) =>
   l.shipCny > 0 ? Math.round(l.shipCny * orderFx(d, o)) : 0;

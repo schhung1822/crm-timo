@@ -48,6 +48,9 @@ import {
   findProduct,
   heldRolls,
   isWaiting,
+  billed,
+  cnyMoney,
+  lineCny,
   lineShipVnd,
   needsProof,
   nextStage,
@@ -76,7 +79,7 @@ import { orderReturns, reasonText, returnSize } from "@/lib/queries";
 import { attempt, useData, useSessionUser } from "@/lib/store";
 import { orderPayable } from "@/lib/suppliers";
 import { toast } from "@/lib/toast";
-import type { Order, PartyKind, Stage } from "@/lib/types";
+import type { Order, OrderLine, PartyKind, Stage } from "@/lib/types";
 import { LabelChips } from "./labels";
 import { OrderSlip, OrderSlipDialog, SlipActions, SlipThumb } from "./order-slip";
 import { SplitDialog } from "./split-dialog";
@@ -158,42 +161,56 @@ function OrderItems({ order }: { order: Order }) {
   );
 }
 
-/** Giá nhập và cước của từng dòng, giá tệ kèm số quy ra đồng. */
+/** Tiền vải và cước của từng dòng bằng tệ, để so với bảng kê của hai bên; dưới là đơn giá tệ và số quy ra đồng. */
 function CostTable({ order: o }: { order: Order }) {
   const data = useData();
-  const cell = (cny: number, vnd: number) =>
-    vnd > 0 ? (
+  const cell = (l: OrderLine, kind: PartyKind) => {
+    const cny = kind === "shipping" ? l.shipCny : l.costCny;
+    const vnd =
+      kind === "shipping" ? lineShipVnd(data, o, l) : cny > 0 ? lineCostVnd(data, o, l) : l.cost;
+    if (vnd <= 0)
+      return <span className="text-muted-foreground">{kind === "shipping" ? "—" : "Chưa có"}</span>;
+    const total = lineCny(l, kind);
+    return (
       <>
-        {num(vnd)}
-        {cny > 0 && <span className="block text-xs text-muted-foreground">¥{qtyNum(cny)}</span>}
+        {total !== null && <span className="block font-medium">{cnyMoney(total)}</span>}
+        <span className="block text-xs text-muted-foreground">
+          {cny > 0 && (
+            <span className={cn("block", total === null && "text-sm text-foreground")}>
+              {cnyMoney(cny)}/{l.per}
+            </span>
+          )}
+          {num(vnd)} đ/{l.per}
+        </span>
       </>
-    ) : (
-      <span className="text-muted-foreground">Chưa có</span>
     );
+  };
   return (
     <table className="w-full [&_td]:py-1.5 [&_td]:align-top [&_td:not(:first-child)]:text-right [&_th]:pb-1 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-foreground [&_th:not(:first-child)]:text-right">
       <thead>
         <tr>
           <th className="text-left">Hàng</th>
-          <th>Giá nhập (đ)</th>
-          <th>Cước (đ)</th>
+          <th>Tiền vải (¥)</th>
+          <th>Cước (¥)</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-gold/30">
-        {o.lines.map((l, i) => (
-          <tr key={i}>
-            <td className="pr-2">
-              <span className="font-medium">{l.product}</span>{" "}
-              {colorText(data, findProduct(data, l.product), l.color)}
-            </td>
-            <td className="whitespace-nowrap">
-              {cell(l.costCny, l.costCny > 0 ? lineCostVnd(data, o, l) : l.cost)}
-            </td>
-            <td className="pl-3 whitespace-nowrap">
-              {l.shipCny > 0 ? cell(l.shipCny, lineShipVnd(data, o, l)) : "—"}
-            </td>
-          </tr>
-        ))}
+        {o.lines.map((l, i) => {
+          const amount = billed(l);
+          return (
+            <tr key={i}>
+              <td className="pr-2">
+                <span className="font-medium">{l.product}</span>{" "}
+                {colorText(data, findProduct(data, l.product), l.color)}
+                <span className="block text-xs text-muted-foreground">
+                  {amount ? `${qtyNum(amount)} ${l.per}` : `Chờ số ${l.per === "kg" ? "ký" : "mét"} thực về`}
+                </span>
+              </td>
+              <td className="whitespace-nowrap">{cell(l, "fabric")}</td>
+              <td className="pl-3 whitespace-nowrap">{cell(l, "shipping")}</td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -214,38 +231,56 @@ function Payable({
   empty: string;
   sums: ReturnType<typeof orderPayable>;
 }) {
+  // Có đủ giá tệ thì thêm cột tệ, là số bên kia ghi trên bảng kê.
+  const both = sums.cny !== null && sums.paidCny !== null && sums.leftCny !== null;
+  const about = (n: number) => `${sums.paid > 0 && n > 0 ? "≈ " : ""}${cnyMoney(n)}`;
   return (
     <div className="border-t border-gold/30 pt-3">
       <p className="mb-1.5">
         <span className="font-semibold">{name}</span>{" "}
         <span className="text-muted-foreground">({note})</span>
       </p>
-      <dl className={figures}>
+      <dl
+        className={cn(
+          "grid gap-x-3 gap-y-1.5 [&_dd]:text-right [&_dd]:whitespace-nowrap [&_dt]:text-muted-foreground",
+          both ? "grid-cols-[1fr_auto_auto]" : "grid-cols-[1fr_auto]",
+        )}
+      >
         <dt>{label}</dt>
+        {both && <dd className="font-medium">{cnyMoney(sums.cny!)}</dd>}
         <dd>{sums.cost === null ? "Chờ số ký thực về" : sums.cost ? money(sums.cost) : empty}</dd>
         <dt>Đã trả</dt>
-        <dd>
-          {money(sums.paid)}
-          {sums.byCustomer > 0 && (
-            <span className="block text-muted-foreground">
-              {[
-                sums.byShop > 0 && `xưởng ứng ${money(sums.byShop)}`,
-                `khách trả ${money(sums.byCustomer)}`,
-              ]
-                .filter(Boolean)
-                .join(", ")}
-            </span>
-          )}
-        </dd>
+        {both && <dd>{about(sums.paidCny!)}</dd>}
+        <dd>{money(sums.paid)}</dd>
+        {sums.byCustomer > 0 && (
+          <dd className="col-span-full text-muted-foreground">
+            {[
+              sums.byShop > 0 && `xưởng ứng ${money(sums.byShop)}`,
+              `khách trả ${money(sums.byCustomer)}`,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </dd>
+        )}
         {sums.left !== null && sums.cost !== 0 && (
           <>
             <dt>{sums.left < 0 ? "Trả dư" : "Còn phải trả"}</dt>
+            {both && (
+              <dd className={cn("font-semibold", sums.left > 0 && "text-destructive")}>
+                {about(Math.abs(sums.leftCny!))}
+              </dd>
+            )}
             <dd className={cn("font-semibold", sums.left > 0 && "text-destructive")}>
               {money(Math.abs(sums.left))}
             </dd>
           </>
         )}
       </dl>
+      {both && sums.paid > 0 && (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          Phiếu chi ghi bằng đồng; số tệ có dấu ≈ đổi theo tỷ giá của đơn.
+        </p>
+      )}
     </div>
   );
 }

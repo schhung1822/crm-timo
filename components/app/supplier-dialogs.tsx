@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { date, money, today } from "@/lib/format";
-import { PAYER_LABEL } from "@/lib/orders";
+import { cnyMoney, PAYER_LABEL } from "@/lib/orders";
 import { METHOD_LABEL } from "@/lib/queries";
 import { attempt, useData } from "@/lib/store";
 import {
@@ -324,10 +324,11 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
   const data = useData();
   const [modal, setModal] = useState<Modal | null>(null);
   const can = useCanEdit();
-  const { entries, orders, bought, paid, advanced, balance, pending } = supplierSummary(
+  const { entries, orders, bought, boughtCny, paid, advanced, balance, pending } = supplierSummary(
     data,
     supplier,
   );
+  const boughtNote = `${orders} đơn${boughtCny ? `, ${cnyMoney(boughtCny)}` : ""}`;
   const shipping = supplier.kind === "shipping";
   const label = PARTY_LABEL[supplier.kind];
   const drafts = ordersOfParty(data, supplier).filter((o) => o.stage === "new");
@@ -363,11 +364,11 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
           items={
             shipping
               ? [
-                  { label: "Cước đã ghi", value: money(bought), note: `${orders} đơn` },
+                  { label: "Cước đã ghi", value: money(bought), note: boughtNote },
                   { label: "Đã trả", value: money(paid) },
                 ]
               : [
-                  { label: "Tiền vải đã đặt", value: money(bought), note: `${orders} đơn` },
+                  { label: "Tiền vải đã đặt", value: money(bought), note: boughtNote },
                   { label: "Đã trả", value: money(paid) },
                   { label: "Xưởng ứng trước", value: money(advanced) },
                   { label: "Khách thanh toán", value: money(paid - advanced) },
@@ -425,6 +426,9 @@ function Body({ supplier, onClose }: { supplier: Supplier; onClose: () => void }
                           {e.delta >= 0 ? "+" : "−"}
                           {money(Math.abs(e.delta))}
                         </span>
+                      )}
+                      {e.cny !== null && !e.pending && (
+                        <span className="block font-medium">{cnyMoney(e.cny)}</span>
                       )}
                       <span className="block text-muted-foreground">
                         {e.balance < 0
